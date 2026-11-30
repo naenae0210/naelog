@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Why answers change when only the GPU count changes: inference environment and tensor parallel · naelog</title>
+  <meta name="description" content="Why the same weights give different outputs in different inference environments, where bugs hide when TP slices don't divide cleanly, and how to diagnose a quality difference." />
+  <!-- 홈 목록에 쓰이는 정보 -->
+  <meta name="post:log" content="dev" />
+  <meta name="post:date" content="2026-11-27" />
+  <meta name="post:category" content="AI Infra" />
+  <meta name="post:tags" content="LLM Serving, vLLM, Tensor Parallel, Reproducibility" />
+  <link rel="stylesheet" href="../../../assets/naedevlog.css" />
+  <link rel="alternate" hreflang="ko" href="../../../posts/llm-inference-environment/" />
+  <script src="../../../assets/site.js"></script>
+  <style>
+    /* 설명이 긴 표는 칸 안에서 줄바꿈한다 */
+    .table-wrap td:not(.num) { white-space: normal; min-width: 7em; }
+    .table-wrap th { white-space: nowrap; }
+    .ctrls { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 14px 18px; margin-bottom: 20px; }
+    .ctrls label { display: grid; gap: 6px; font-size: 13px; font-weight: 600; color: var(--sub); }
+    .verdict { border-radius: 12px; padding: 14px 18px; margin: 4px 0 18px; font-size: 15px; line-height: 1.6; }
+    .verdict .pill { margin-right: 6px; }
+    .verdict.ok { background: var(--blue-soft); color: var(--blue); }
+    .verdict.warn, .verdict.bad { background: var(--warn-soft); color: var(--warn); }
+    .checks { margin: 0; padding-left: 20px; font-size: 14px; color: var(--sub); }
+    .checks li { margin: 4px 0; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; margin-top: 18px; }
+    .stat { background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+    .stat small { display: block; font-size: 12.5px; color: var(--faint); font-weight: 600; }
+    .stat b { font-size: 20px; font-weight: 800; font-variant-numeric: tabular-nums; }
+    .fine { font-size: 13px; color: var(--faint); margin: 14px 0 0; }
+  </style>
+</head>
+<body>
+  <header class="site-header"><div class="inner">
+    <a class="logo" href="../../">naelog</a>
+    <nav class="nav">
+      <a href="../../dev/" aria-current="page">dev</a>
+      <a href="../../book/">book</a>
+      <a href="../../scrap/">scrap</a>
+    </nav>
+  </div></header>
+
+  <main class="wrap">
+    <h1>Why answers change when only the GPU count changes: inference environment and tensor parallel</h1>
+    <p class="lead">Even with the same model files, the answer can change with the engine, the quantization kernel, or how many GPUs the model is split across. This post covers why the unit of deployment is the whole inference environment rather than the model, and how to narrow down the cause when quality differs.</p>
+    <div class="post-meta">
+      <span>2026.11.27</span><span class="dot"></span><span>15 min</span>
+      <span class="tag">LLM Serving</span><span class="tag">vLLM</span><span class="tag">Tensor Parallel</span><span class="tag">Reproducibility</span>
+    </div>
+
+
+    <p>When serving LLMs it is easy to take "same model, same answer" for granted. Yet after upgrading the engine, switching the quantization format or changing the GPU count, reports that "the answers changed" tend to come in. GPU memory math and how vLLM works are covered in the <a href="../llm-serving-memory/">LLM serving series</a>; this post deals separately with output that changes with the environment.</p>
+    <p>This post asks <strong>"with the same model and the same request, why can answers differ between environments, and when they do, how do you find the cause?"</strong></p>
+    <ol>
+    <li><strong>Inference environment</strong>: the six things besides weights that change output, and why</li>
+    <li><strong>Tensor parallel, revisited</strong>: why we split, and what the settings change</li>
+    <li><strong>Does it divide evenly</strong>: three places bugs hide when TP changes, plus a checker</li>
+    <li><strong>Diagnosis order</strong>: how to narrow down the cause when you suspect a quality difference</li>
+    </ol>
+
+    <h2>The unit of deployment is the inference environment, not the model</h2>
+    <p>Even with the same "Llama 3.1 70B" weight files, a different environment running them changes the output slightly, and sometimes a lot. So do not record only "which model we deployed"; manage "which environment it ran in" as part of the same bundle.</p>
+    <h3>Same computation, why a different result</h3>
+    <p>GPUs compute with floating-point numbers like BF16 and FP16, and with these numbers <strong>changing the order of addition changes the last digits.</strong> In math <code>(a+b)+c</code> equals <code>a+(b+c)</code>, but a computer rounds at every intermediate step.</p>
+    <div class="formula">In BF16, (256 + 1) + 1 = <b>256</b>, 256 + (1 + 1) = <b>258</b><small>Between 256 and 512, BF16 can only represent numbers in steps of 2. So 257 rounds to 256, and adding another 1 still gives 256. Doing 1+1 first gives 2, and 258 is exactly representable. Calculated from the format definition.</small></div>
+    <p>These errors are tiny, but they accumulate across dozens of layers. And where the scores of the top two next-token candidates are nearly tied, the ranking can flip. Once one token changes, every later sentence is built on that token, so the rest of the content changes wholesale.</p>
+    <h3>Six things that change the output</h3>
+    <div class="table-wrap"><table>
+    <tr><th>Item</th><th>What happens when it changes</th></tr>
+    <tr><td><strong>Engine version</strong></td><td>Upgrading an inference engine like vLLM can change its internal kernels (compute code) and the order of computation</td></tr>
+    <tr><td><strong>GPU split</strong></td><td>How many GPUs the model is split over (TP 2, 4, 8) changes the order partial sums are combined in and the size of the slice each GPU holds</td></tr>
+    <tr><td><strong>Quantized compute</strong></td><td>Even for the same INT4 or FP8, implementations differ in where they dequantize and what precision they accumulate in</td></tr>
+    <tr><td><strong>KV cache format</strong></td><td>BF16 versus FP8 changes the precision of stored Keys and Values, which affects later attention. This is the "bytes" term in the <a href="../llm-serving-memory/">LLM serving part 1</a> formula going from 2 to 1</td></tr>
+    <tr><td><strong>Driver</strong></td><td>The driver and CUDA library (cuBLAS and others) versions can change which algorithm is picked for the same computation</td></tr>
+    <tr><td><strong>GPU interconnect</strong></td><td>NVLink or PCIe, and whether P2P works, can change how GPUs communicate and the order of summation</td></tr>
+    </table></div>
+    <h3>So what to record</h3>
+    <p>When deploying, pin and record the whole list above, not just the weight version. Any format works, as long as every server has one bundle like this.</p>
+    <pre><code># Inference environment record (values are placeholders)
+    model:            &lt;model repo&gt;@&lt;commit hash&gt;
+    quantization:     &lt;format&gt; (kernel: &lt;name&gt;)
+    engine:           vllm==&lt;version&gt;
+    tensor_parallel:  &lt;GPU count&gt;
+    devices:          [&lt;GPU index&gt;, ...]
+    kv_cache_dtype:   &lt;auto | fp8&gt;
+    driver / cuda:    &lt;nvidia-smi Driver Version&gt; / &lt;torch.version.cuda&gt;
+    interconnect:     &lt;NVLink | PCIe&gt;, P2P &lt;on | off&gt;
+    gpu:              &lt;model name&gt; × &lt;count&gt;</code></pre>
+    <ul>
+    <li>When upgrading the engine or driver, do not wave it through with "the model is unchanged, so it's fine"; compare outputs against the existing environment first.</li>
+    <li>If development and production differ in even one item on this list, you can get "it worked in testing but comes out differently in production".</li>
+    <li>Most of the time the difference is small and the meaning is the same, but for evaluations or regression tests that need exact reproduction, the difference is a real problem.</li>
+    </ul>
+
+    <h2>Tensor parallel, revisited</h2>
+    <p><strong>TP (Tensor Parallelism)</strong> splits each layer's large matrices (tensors) across several GPUs and computes them at the same time. "TP=4" means the tensors are cut into four and four GPUs share the computation. Each GPU computes only its share, and at every layer they combine the partial results (all-reduce) into one answer (<a href="../llm-serving-runtime/">LLM serving part 2</a>).</p>
+    <h3>The first reason to split is memory, not speed</h3>
+    <div class="table-wrap"><table>
+    <tr><th>Purpose</th><th>Explanation</th></tr>
+    <tr><td><strong>Memory (first)</strong></td><td>70B BF16 weights are about 130GiB, which simply does not fit on one 80GiB card. Splitting is what makes it fit</td></tr>
+    <tr><td><strong>Speed (second)</strong></td><td>Each GPU reads and computes only its share, so one request finishes faster. But every layer adds communication cost</td></tr>
+    <tr><td><strong>Quality</strong></td><td>It is the same computation, just divided, so in theory there should be no effect. It does not make answers better</td></tr>
+    </table></div>
+    <p>Raising TP cuts compute but adds communication, so past some point the gain shrinks and it can even get slower. Fast links between GPUs such as NVLink help; with only PCIe, communication becomes the bottleneck. That is why <strong>"the smallest TP that fits"</strong> is usually the most efficient. It helps to know the similarly named ways of splitting too, so config files read more easily.</p>
+    <div class="table-wrap"><table>
+    <tr><th>Term</th><th>What gets split</th><th>Example</th></tr>
+    <tr><td>TP · Tensor Parallelism</td><td>The matrices inside one layer, by rows or columns</td><td>Every GPU holds 1/4 of all 80 layers</td></tr>
+    <tr><td>PP · Pipeline Parallelism</td><td>Layers, into upper and lower ranges</td><td>Layers 1 to 40 on GPU A, 41 to 80 on GPU B</td></tr>
+    <tr><td>DP · Data Parallelism</td><td>The whole model is copied and requests are divided</td><td>Two servers of the same model + a load balancer. The replicas in <a href="../llm-serving-operations/">LLM serving part 3</a></td></tr>
+    <tr><td>EP · Expert Parallelism</td><td>The experts of an MoE model, per GPU</td><td>64 experts, 8 on each of 8 GPUs</td></tr>
+    </table></div>
+    <h3>Reading TP and GPU selection in a config</h3>
+    <p>When vLLM runs under Docker Compose, the TP setting and GPU selection look like this.</p>
+    <pre><code>services:
+      vllm:
+        image: vllm/vllm-openai:&lt;version&gt;
+        command: --model &lt;model&gt; --tensor-parallel-size 2     # how many GPUs to split over
+        deploy:
+          resources:
+            reservations:
+              devices:
+                - driver: nvidia
+                  device_ids: ['0', '1']                       # which GPUs to use
+                  capabilities: [gpu]</code></pre>
+    <ul>
+    <li><strong><code>--tensor-parallel-size</code></strong>: how many GPUs to split over. Going from 4 to 2 raises the weights per GPU from 1/4 to 1/2.</li>
+    <li><strong><code>device_ids</code></strong>: which of the server's GPUs 0 to 7 the container gets. Without Compose, <code>CUDA_VISIBLE_DEVICES=0,1</code> does the same job.</li>
+    <li>The two <strong>counts must match</strong>. With TP=2 and four GPUs given, two sit idle; with TP=4 and only two visible, startup fails.</li>
+    </ul>
+    <p>In one line: <strong>TP is how many GPUs to split over, device_ids is which ones.</strong> When you lower TP, redo the memory math first. For 70B BF16, TP=2 is about 65GiB per GPU, so an 80GiB card is over 80% full from weights alone and has almost no room left for KV. That is why lowering TP usually goes together with quantization or a GPU with more memory.</p>
+
+    <h2>Can changing TP change quality</h2>
+    <p>Normally, no. TP divides a mathematically identical computation, so only last-digit differences should appear, and for standard architectures like Llama, TP 2, 4 or 8 makes no noticeable quality difference. Yet answers that get visibly worse only at a particular TP do happen in practice. The starting point is telling two kinds of difference apart.</p>
+    <div class="table-wrap"><table>
+    <tr><th></th><th>Accumulated tiny error</th><th>Bug in a special path</th></tr>
+    <tr><td>Cause</td><td>Rounding differences from a changed summation order</td><td>A bug or boundary condition in a code path taken only at that TP</td></tr>
+    <tr><td>Size</td><td>Similar to the wobble when repeating in the same environment</td><td>Far outside the wobble range</td></tr>
+    <tr><td>Where it shows</td><td>Grows slowly toward the end of a long output</td><td>Already large from the start of the prompt</td></tr>
+    <tr><td>To the eye</td><td>Slightly different wording, same meaning</td><td>Another language mixes in, brackets or quotes never close, or output stops midway</td></tr>
+    <tr><td>Response</td><td>Usually acceptable. Pin the environment if you need reproducibility</td><td>Move to a TP that avoids the path, and report it to the engine</td></tr>
+    </table></div>
+    <figure class="figure">
+      <svg viewBox="0 0 700 226" role="img" aria-label="Probability difference from the reference by token position: tiny error grows slowly toward the end, a special-path bug is large from the start. A conceptual diagram" font-family="Pretendard Variable, Pretendard, sans-serif">
+        <rect x="60" y="166" width="580" height="24" fill="#f2f4f6"/>
+        <g stroke="#d1d6db" stroke-width="1.5" fill="none"><path d="M60 18 v172 h580"/></g>
+        <path d="M60 182 C 250 180, 450 168, 640 132" fill="none" stroke="#b0b8c1" stroke-width="3"/>
+        <path d="M60 182 L85 180 L95 70 L130 62 L170 72 L210 58 L260 68 L310 60 L360 70 L410 57 L460 66 L510 60 L560 71 L610 59 L640 64" fill="none" stroke="#3182f6" stroke-width="3"/>
+        <g font-size="12" fill="#4e5968">
+          <text x="0" y="12">Probability difference from reference ↑</text>
+          <text x="350" y="212" text-anchor="middle">Token position →</text>
+          <text x="70" y="183" font-size="11" fill="#8b95a1">Wobble range when repeating the same environment</text>
+          <text x="300" y="42" font-weight="700" fill="#3182f6">Special-path bug: large from the start</text>
+          <text x="380" y="150">Tiny error: grows slowly toward the end</text>
+        </g>
+      </svg>
+      <figcaption>A conceptual diagram showing only the shape. Two questions already point the way: is the difference outside the wobble range, and where does it start?</figcaption>
+    </figure>
+    <p>Inference engine kernels are developed and tested against common size combinations. Changing TP changes the size of the slice each GPU gets, and when that size is unusual, a rarely used path runs. So the key question is one: <strong>"at this TP, does every slice divide cleanly?"</strong></p>
+
+    <h2>Does it divide evenly: three places bugs hide</h2>
+    <h3>When TP is larger than the number of KV heads</h3>
+    <p>The GQA models from <a href="../llm-serving-memory/">LLM serving part 1</a> have far fewer KV heads than attention heads. When KV heads are handed out to GPUs, a TP at or below the KV head count gives each GPU different heads, but a larger TP runs out of heads, so <strong>the same head has to be replicated across several GPUs</strong>. vLLM takes a separate path for this too, computing a replication factor.</p>
+    <figure class="figure">
+      <svg viewBox="0 0 700 226" role="img" aria-label="Four KV heads split one per GPU on 4 GPUs, and each head replicated on two GPUs on 8 GPUs" font-family="Pretendard Variable, Pretendard, sans-serif">
+        <text x="0" y="18" font-size="13" font-weight="700" fill="#191f28">TP=4: four KV heads, one per GPU</text>
+        <g fill="#fff" stroke="#e5e8eb"><rect x="0" y="28" width="166" height="58" rx="10"/><rect x="174" y="28" width="166" height="58" rx="10"/><rect x="348" y="28" width="166" height="58" rx="10"/><rect x="522" y="28" width="166" height="58" rx="10"/></g>
+        <g fill="#90c2ff"><rect x="43" y="52" width="80" height="26" rx="6"/><rect x="217" y="52" width="80" height="26" rx="6"/><rect x="391" y="52" width="80" height="26" rx="6"/><rect x="565" y="52" width="80" height="26" rx="6"/></g>
+        <g font-size="12" text-anchor="middle">
+          <g fill="#8b95a1"><text x="83" y="45">GPU 0</text><text x="257" y="45">GPU 1</text><text x="431" y="45">GPU 2</text><text x="605" y="45">GPU 3</text></g>
+          <g fill="#191f28"><text x="83" y="70">Head 1</text><text x="257" y="70">Head 2</text><text x="431" y="70">Head 3</text><text x="605" y="70">Head 4</text></g>
+        </g>
+        <text x="0" y="122" font-size="13" font-weight="700" fill="#191f28">TP=8: fewer heads than GPUs, so each head is replicated on two</text>
+        <g fill="#fff" stroke="#e5e8eb">
+          <rect x="0" y="132" width="80" height="58" rx="8"/><rect x="86" y="132" width="80" height="58" rx="8"/><rect x="172" y="132" width="80" height="58" rx="8"/><rect x="258" y="132" width="80" height="58" rx="8"/>
+          <rect x="344" y="132" width="80" height="58" rx="8"/><rect x="430" y="132" width="80" height="58" rx="8"/><rect x="516" y="132" width="80" height="58" rx="8"/><rect x="602" y="132" width="80" height="58" rx="8"/>
+        </g>
+        <g fill="#90c2ff"><rect x="6" y="156" width="68" height="26" rx="6"/><rect x="178" y="156" width="68" height="26" rx="6"/><rect x="350" y="156" width="68" height="26" rx="6"/><rect x="522" y="156" width="68" height="26" rx="6"/></g>
+        <g fill="#3182f6"><rect x="92" y="156" width="68" height="26" rx="6"/><rect x="264" y="156" width="68" height="26" rx="6"/><rect x="436" y="156" width="68" height="26" rx="6"/><rect x="608" y="156" width="68" height="26" rx="6"/></g>
+        <g font-size="11" text-anchor="middle">
+          <g fill="#8b95a1"><text x="40" y="149">GPU 0</text><text x="126" y="149">GPU 1</text><text x="212" y="149">GPU 2</text><text x="298" y="149">GPU 3</text><text x="384" y="149">GPU 4</text><text x="470" y="149">GPU 5</text><text x="556" y="149">GPU 6</text><text x="642" y="149">GPU 7</text></g>
+          <g fill="#191f28"><text x="40" y="173">Head 1</text><text x="212" y="173">Head 2</text><text x="384" y="173">Head 3</text><text x="556" y="173">Head 4</text></g>
+          <g fill="#fff" font-weight="700"><text x="126" y="173">Head 1 copy</text><text x="298" y="173">Head 2 copy</text><text x="470" y="173">Head 3 copy</text><text x="642" y="173">Head 4 copy</text></g>
+        </g>
+        <text x="0" y="216" font-size="12" fill="#4e5968">The path that hands out replicated heads is used only when TP exceeds the KV head count.</text>
+      </svg>
+      <figcaption>An example drawn with a model that has four KV heads. Each GPU also holds its own copy of the replicated heads' KV cache.</figcaption>
+    </figure>
+    <p>Replication itself is a normal feature, but it is a less traveled path than the usual TP (at or below the KV head count), so bugs surface there more easily. It also costs memory: each GPU holds its own copy of the replicated heads' KV, so raising TP does not grow KV room as much as you would expect.</p>
+    <h3>When a slice lands on a quantization group boundary</h3>
+    <p>As in <a href="../llm-serving-memory/">LLM serving part 1</a>, INT4 groups weights roughly 128 at a time with one scale per group. When TP cuts a matrix, each GPU's slice size is:</p>
+    <div class="formula">Slice per GPU = <b>size of the split dimension</b> ÷ <b>TP</b><small>This must be a multiple of the quantization group size (e.g. 128) so groups are not cut between GPUs. If it is not, startup is usually refused; even if it is, a slice as small as exactly one group per GPU sends the kernel down a boundary-case path.</small></div>
+    <p>MoE models in particular have small individual experts, so this slice shrinks fast. The whole model may be hundreds of billions of parameters, but one expert's intermediate dimension is in the hundreds to thousands, so a larger TP brings the slice per GPU down to just a few groups.</p>
+    <h3>When a slice does not match the kernel's minimum unit</h3>
+    <p>Fast kernels cut work into fixed-size tiles, so the slice size has to be a multiple of the tile. For example, the Marlin kernel vLLM uses for 4-bit models requires the output size per GPU to be a multiple of 64. Layers with few heads, such as some layers in hybrid models that mix in linear attention, can drop below 64 or off that multiple when split by TP. With luck it stops with an error at startup; without it, the server starts but the results are strange.</p>
+    <div class="table-wrap"><table>
+    <tr><th>Where it hides</th><th>Values to check</th><th>Warning sign</th></tr>
+    <tr><td><strong>KV head replication</strong></td><td><code>num_key_value_heads</code> and TP</td><td>TP &gt; KV head count</td></tr>
+    <tr><td><strong>Quantization group boundary</strong></td><td>Split dimension ÷ TP and the group size (<code>group_size</code>)</td><td>Not a multiple, or only 1 to 2 groups per GPU</td></tr>
+    <tr><td><strong>Kernel minimum unit</strong></td><td>Per-GPU size of layers with few heads</td><td>Not a multiple of the kernel tile (e.g. 64)</td></tr>
+    </table></div>
+
+    <h3>Working it through on a public model</h3>
+    <p>Llama 3.1 70B's <code>config.json</code> has 64 attention heads, 8 KV heads and a feed-forward intermediate dimension of 28,672. Assuming an INT4 group size of 128, splitting by TP gives:</p>
+    <div class="table-wrap"><table>
+    <tr><th>TP</th><th>Attention heads per GPU</th><th>KV heads per GPU</th><th>FFN slice per GPU</th><th>Groups in slice</th><th>Verdict</th></tr>
+    <tr><td class="num">2</td><td class="num">32</td><td class="num">4</td><td class="num">14,336</td><td class="num">112</td><td>Clean</td></tr>
+    <tr><td class="num">4</td><td class="num">16</td><td class="num">2</td><td class="num">7,168</td><td class="num">56</td><td>Clean</td></tr>
+    <tr><td class="num">8</td><td class="num">8</td><td class="num">1</td><td class="num">3,584</td><td class="num">28</td><td>Clean</td></tr>
+    <tr><td class="num">16</td><td class="num">4</td><td class="num">1 (2× replicated)</td><td class="num">1,792</td><td class="num">14</td><td>KV replication path</td></tr>
+    </table></div>
+    <p>A large dense model with a standard architecture divides comfortably at every value up to TP 8. That is why TP rarely shakes quality on such models. Conversely, new architectures with few KV heads, small MoE experts or mixed layer types can trip warning signs even at a small TP. Try your own model's <code>config.json</code> values in the checker below.</p>
+
+    <div class="figure" id="tpcheck">
+      <div class="ctrls">
+        <label for="h">Attention heads<input id="h" type="number" min="1" step="1" value="64"></label>
+        <label for="kv">KV heads<input id="kv" type="number" min="1" step="1" value="8"></label>
+        <label for="d">Split dimension (FFN or expert intermediate)<input id="d" type="number" min="1" step="1" value="28672"></label>
+        <label for="gs">Quantization group size<select id="gs">
+          <option value="0">No quantization</option>
+          <option value="64">64</option>
+          <option value="128" selected>128</option>
+        </select></label>
+        <label for="km">Kernel minimum unit<input id="km" type="number" min="1" step="1" value="64"></label>
+        <label for="tp">TP<select id="tp">
+          <option value="1">1</option><option value="2">2</option><option value="4">4</option><option value="8" selected>8</option><option value="16">16</option>
+        </select></label>
+      </div>
+      <div class="verdict" id="verdict"><strong class="pill">Verdict</strong> <span></span></div>
+      <ul class="checks" id="checks"></ul>
+      <div class="stats">
+        <div class="stat"><small>Attention heads per GPU</small><b id="sH">–</b></div>
+        <div class="stat"><small>KV heads per GPU</small><b id="sKV">–</b></div>
+        <div class="stat"><small>KV replication</small><b id="sR">–</b></div>
+        <div class="stat"><small>Slice per GPU</small><b id="sD">–</b></div>
+        <div class="stat"><small>Groups in slice</small><b id="sG">–</b></div>
+      </div>
+      <p class="fine">A simple checker that looks only at the three common traps. Real rules differ by engine, kernel and architecture; for MoE, enter the expert intermediate dimension (<code>moe_intermediate_size</code>). Passing does not guarantee identical quality, so confirm with the diagnosis order below.</p>
+    </div>
+
+    <h2>The order for diagnosing a quality difference</h2>
+    <p>This is the order for narrowing down the cause when you get a report that "answers look wrong in a particular environment". The point is not to guess: compare in numbers, and change one thing at a time.</p>
+    <ol>
+    <li><strong>Fix a reference environment and its wobble.</strong> Take one environment you trust as the reference, and first measure how much it wobbles on its own by sending it the same request several times. Inside that range means "same", outside means "different".</li>
+    <li><strong>Change one thing at a time.</strong> Compare two environments that differ in only one of the six items above. Changing only TP is a simple yet powerful first experiment.</li>
+    <li><strong>Compare per-token probabilities.</strong> Reading by eye tends to stop at "that seems a bit off". Record numbers with the metrics below.</li>
+    <li><strong>See where the gap starts.</strong> As in the diagram above, slow growth toward the end points to tiny error; a large gap from the start of the prompt points to a special path.</li>
+    <li><strong>Strike out what did not change.</strong> Anything that stayed the same between A and B is not the culprit. If only TP changed and the results diverged, the engine version, driver, hardware and KV format drop off the list.</li>
+    <li><strong>Check divisibility.</strong> If the remaining suspect is the GPU split, check the three places above, and narrow further by switching paths layer by layer if needed.</li>
+    </ol>
+    <h3>Metrics for the comparison</h3>
+    <div class="table-wrap"><table>
+    <tr><th>Metric</th><th>Meaning</th><th>Better when</th></tr>
+    <tr><td>Difference from reference (mean per token)</td><td>How much the two environments' probability distributions differ at the same position</td><td>Inside the wobble range</td></tr>
+    <tr><td>Log probability of the reference answer</td><td>How plausible the compared environment finds the answer the reference wrote</td><td>Closer to 0</td></tr>
+    <tr><td>Probability of stray-script candidates</td><td>Chance of characters from another language slipping into a Korean answer</td><td>Smaller</td></tr>
+    <tr><td>Structural token probability</td><td>Probability of the token that correctly closes a bracket, quote or code block</td><td>Larger</td></tr>
+    </table></div>
+    <p>The last two metrics turn the symptoms people notice first into numbers. For a service that generates code or SQL, structural token probability is an especially sensitive metric. vLLM's OpenAI-compatible API can return the probabilities of prompt tokens (<code>prompt_logprobs</code>), so feeding the reference answer as the prompt gives you all of these.</p>
+    <pre><code># Send question + reference answer as the prompt and get each token's log probability
+    curl -s localhost:8000/v1/completions -H 'Content-Type: application/json' -d '{
+      "model": "&lt;model&gt;",
+      "prompt": "&lt;question&gt;&lt;reference environment answer&gt;",
+      "max_tokens": 1,
+      "temperature": 0,
+      "prompt_logprobs": 20
+    }'
+    # Sum the log probabilities over the answer tokens for "log probability of the reference answer"
+    # Add up a given script's or structural tokens' probabilities among the top 20 for the other two</code></pre>
+    <p>By default vLLM returns up to 20 candidates (adjustable with <code>--max-logprobs</code>). Option names and the response format can vary by version, so check the docs for the version you run.</p>
+    <h3>If the cause narrows to the GPU split</h3>
+    <div class="table-wrap"><table>
+    <tr><th>Option</th><th>When</th><th>Cost</th></tr>
+    <tr><td>Switch to a TP that divides cleanly</td><td>A TP exists where the warning signs go away and memory fits</td><td>Lowering TP raises memory per GPU</td></tr>
+    <tr><td>Lower TP and add replicas (DP)</td><td>The model fits at a smaller TP</td><td>Each replica loads its own weights. Throughput can even improve (LLM serving part 3)</td></tr>
+    <tr><td>Mix in PP</td><td>TP cannot grow further but memory is short</td><td>More latency from pipeline bubbles</td></tr>
+    <tr><td>A different quantization format or kernel</td><td>The problem is in a specific kernel path</td><td>Quality has to be revalidated</td></tr>
+    <tr><td>Upgrade the engine, report an issue</td><td>A fix for the same symptom landed, or you have written up the repro conditions</td><td>Redo the comparison above after upgrading</td></tr>
+    </table></div>
+    <p>Even before the cause is confirmed, if some setting reproduces the reference results, it is safer to move production there first and continue the analysis on hardware that does not affect production.</p>
+    <div class="callout info"><span class="label">Summary</span><p>TP is a tool for memory (first) and speed (second); it does not raise quality. Quality should be the same in theory, so when you change TP, <strong>first calculate whether it divides evenly, then verify by comparing per-token probabilities against the reference environment</strong>. Conversely, when you suspect a quality problem, changing TP is a simple and powerful diagnostic.</p></div>
+
+    <h2 id="glossary">Glossary</h2>
+    <p>Abbreviations used in this post. KV cache and quantization terms are in the <a href="../llm-serving-memory/#glossary">LLM serving part 1</a> glossary, GPU terms like NCCL and NVLink in the <a href="../llm-serving-runtime/#glossary">LLM serving part 2</a> glossary.</p>
+    <div class="table-wrap"><table>
+    <tr><th>Term</th><th>Full name</th><th>Plain meaning</th></tr>
+    <tr><td>TP</td><td>Tensor Parallelism</td><td>Splitting one layer's matrices across GPUs and computing at once</td></tr>
+    <tr><td>PP</td><td>Pipeline Parallelism</td><td>Cutting layers into ranges, each GPU taking a different range</td></tr>
+    <tr><td>DP</td><td>Data Parallelism</td><td>Copying the whole model and dividing requests</td></tr>
+    <tr><td>EP</td><td>Expert Parallelism</td><td>Dividing an MoE model's experts across GPUs</td></tr>
+    <tr><td>MoE</td><td>Mixture of Experts</td><td>A structure that uses only a few of many "expert" networks</td></tr>
+    <tr><td>GQA</td><td>Grouped Query Attention</td><td>Several query heads share one KV head, so there are few KV heads</td></tr>
+    <tr><td>Linear attention</td><td>linear attention</td><td>Attention reworked so compute grows only linearly with context length. Some models mix it with regular attention</td></tr>
+    <tr><td>all-reduce</td><td>all-reduce</td><td>Communication that sums every GPU's partial result and gives the total to all</td></tr>
+    <tr><td>P2P</td><td>Peer-to-Peer</td><td>GPUs exchanging data directly, without going through CPU memory</td></tr>
+    <tr><td>group_size</td><td>quantization group size</td><td>The number of weights that share one scale. Usually 128</td></tr>
+    <tr><td>Marlin</td><td>(name of a 4-bit kernel)</td><td>A kernel for fast matrix multiplication with INT4 weights. vLLM uses it for 4-bit models</td></tr>
+    <tr><td>logprob</td><td>log probability</td><td>The log of a probability. Closer to 0 means more likely</td></tr>
+    <tr><td>device_ids</td><td>(Docker Compose setting)</td><td>The list of GPU numbers given to a container</td></tr>
+    </table></div>
+
+    <p class="caption">Memory in this post is written in GiB. Architecture values come from the public <code>config.json</code>, and the probability-difference figure is a conceptual diagram showing only the shape. The floating-point example is calculated from the BF16 format definition.</p>
+
+  </main>
+  <footer class="site-footer">naelog · dev</footer>
+
+  <script>
+    (function () {
+      var $ = function (id) { return document.getElementById(id); };
+      function n(id) { return Math.max(parseInt($(id).value, 10) || 1, 1); }
+      function fmt(x) { return x.toLocaleString('en-US', {maximumFractionDigits: 2}); }
+      function run() {
+        var h = n('h'), kv = n('kv'), d = n('d'), km = n('km'), tp = n('tp'), gs = parseInt($('gs').value, 10) || 0;
+        var bad = [], warn = [], ok = [];
+        if (h % tp) bad.push(h + ' attention heads do not divide by TP ' + tp + '. Most engines refuse to start.');
+        else ok.push('Attention heads split into ' + (h / tp) + ' per GPU.');
+        var kvPer = '–', rep = 1;
+        if (tp >= kv) {
+          if (tp % kv) bad.push('TP ' + tp + ' is not a multiple of ' + kv + ' KV heads, so even replication cannot split them evenly.');
+          else { rep = tp / kv; kvPer = 1; if (rep > 1) warn.push('TP exceeds the KV head count, so each KV head is replicated on ' + rep + ' GPUs. A less traveled path, and the KV memory gain shrinks by the replication.'); else ok.push('KV heads split exactly one per GPU.'); }
+        } else if (kv % tp) bad.push(kv + ' KV heads do not divide by TP ' + tp + '.');
+        else { kvPer = kv / tp; ok.push('KV heads split into ' + kvPer + ' per GPU.'); }
+        var slice = d / tp, groups = '–';
+        if (d % tp) bad.push('The split dimension ' + fmt(d) + ' does not divide by TP ' + tp + '.');
+        else {
+          if (gs) {
+            groups = slice / gs;
+            if (slice % gs) bad.push('The slice per GPU, ' + fmt(slice) + ', is not a multiple of group size ' + gs + ', so groups are cut between GPUs.');
+            else if (groups <= 2) warn.push('Only ' + groups + ' group(s) per GPU slice. The kernel may take a boundary-case path.');
+            else ok.push('The slice per GPU, ' + fmt(slice) + ', is a clean ' + groups + ' groups.');
+          }
+          if (slice % km) bad.push('The slice per GPU, ' + fmt(slice) + ', is not a multiple of the kernel minimum unit ' + km + '.');
+        }
+        var v = $('verdict'), cls, pill, msg;
+        if (bad.length) { cls = 'bad'; pill = 'Does not divide'; msg = 'Startup may be refused, or even if it starts the results are hard to trust. Pick a different TP.'; }
+        else if (warn.length) { cls = 'warn'; pill = 'Rare path'; msg = 'It runs, but through a path that is not commonly used. Be sure to compare per-token probabilities against the reference.'; }
+        else { cls = 'ok'; pill = 'Clean'; msg = 'None of the three common traps apply.'; }
+        v.className = 'verdict ' + cls; v.children[0].textContent = pill; v.children[1].textContent = msg;
+        var ul = $('checks'); ul.innerHTML = '';
+        bad.concat(warn, ok).forEach(function (t) { var li = document.createElement('li'); li.textContent = t; ul.appendChild(li); });
+        $('sH').textContent = h % tp ? '–' : h / tp;
+        $('sKV').textContent = kvPer;
+        $('sR').textContent = (tp >= kv && tp % kv === 0) ? rep + '×' : '1×';
+        $('sD').textContent = d % tp ? '–' : fmt(slice);
+        $('sG').textContent = gs && !(d % tp) ? fmt(groups) : '–';
+      }
+      ['h', 'kv', 'd', 'gs', 'km', 'tp'].forEach(function (id) { $(id).addEventListener('input', run); $(id).addEventListener('change', run); });
+      run();
+    })();
+  </script>
+  <script src="../../../assets/edit.js"></script>
+</body>
+</html>

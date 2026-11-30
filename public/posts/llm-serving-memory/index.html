@@ -110,8 +110,23 @@
     </table></div>
     <p>"철수는 사과를 샀다. 그는…"에서 "그는"을 처리할 때, "그는"의 Query를 앞 토큰들의 Key와 하나씩 맞춰 보면 "철수"가 가장 잘 맞습니다. 그래서 철수의 Value를 가져와 "그 = 철수"라고 이해합니다.</p>
     <p>즉 새 토큰을 하나 만들 때마다 <strong>앞 토큰들의 Key와 Value가 전부 필요</strong>합니다. 매번 다시 계산하면 낭비이므로, Transformer는 이미 처리한 토큰의 Key·Value를 레이어마다 저장해 두고 재사용합니다. 이 저장 공간이 <strong>KV cache</strong>, 위 비유의 대화 메모장입니다. 80개 층이 각자 따로 Key·Value를 만들기 때문에 아래 식에 레이어 수가 곱해집니다. 그리고 대화가 길수록 메모장이 두꺼워지고 사용자가 많을수록 메모장 개수가 늘어나서, 전체 크기는 길이와 사용자 수에 비례해 커집니다.</p>
+    <div class="callout info">
+    <span class="label">자주 하는 오해 · 층은 정보 종류별 칸이 아니다</span>
+    <p>"1층에는 이름(Key)과 철수(Value), 2층에는 나이와 22"처럼 층마다 다른 종류의 정보를 담는 것은 아닙니다. 층은 <strong>같은 토큰을 점점 더 깊게 이해하는 단계</strong>입니다. 토큰은 숫자 묶음(벡터)으로 시작해서 1층을 지나며 조금 가공되고, 그 결과가 2층으로 올라가 또 가공되는 식으로 80층까지 이어집니다.</p>
+    <p>"그는"으로 보면 낮은 층은 "대명사, 주어 자리" 같은 문법 수준을, 중간 층은 앞의 "철수"와 이어 "그 = 철수"를, 높은 층은 문맥 전체를 보고 다음 말을 준비하는 느낌입니다. 실제로 이렇게 깔끔하게 나뉜다는 뜻은 아니고 이해를 돕는 비유입니다.</p>
+    <p>중요한 점은 <strong>모든 층이 Query, Key, Value를 각자 새로 만든다</strong>는 것입니다. 같은 토큰이라도 1층의 Key와 40층의 Key는 다른 값입니다. 층을 오를수록 그 토큰의 벡터가 가공된 상태이기 때문입니다. 그래서 KV cache는 토큰마다, 층마다 따로 저장해야 합니다.</p>
+    </div>
     <div class="formula">토큰당 KV = 2(K,V) × <b>레이어 수</b> × <b>KV 헤드 수</b> × <b>헤드 차원</b> × <b>바이트</b></div>
-    <p>Llama 3.1 70B(80 레이어, KV 헤드 8개, 헤드 차원 128, BF16)를 넣으면 토큰당 <code>2×80×8×128×2 = 327,680 B</code>, 약 0.33MB입니다.</p>
+    <p>식에 숫자 2가 두 번 나와서 헷갈리기 쉽습니다. 항목별로 보면 이렇습니다.</p>
+    <div class="table-wrap"><table>
+    <tr><th>항목</th><th>70B 값</th><th>뜻</th></tr>
+    <tr><td><strong>맨 앞의 2</strong></td><td class="num">2</td><td>바이트가 아니라 K와 V <strong>두 종류</strong>를 저장한다는 뜻</td></tr>
+    <tr><td><strong>레이어 수</strong></td><td class="num">80</td><td>층마다 따로 저장하니까 곱함</td></tr>
+    <tr><td><strong>KV 헤드 수</strong></td><td class="num">8</td><td>attention은 여러 "관점"을 동시에 봄. 어떤 헤드는 "누구를 가리키는지", 다른 헤드는 "문법적으로 가까운 단어"를 보는 식. 이 관점 하나가 헤드</td></tr>
+    <tr><td><strong>헤드 차원</strong></td><td class="num">128</td><td>헤드 하나의 Key(또는 Value) 벡터에 든 숫자 개수. 모델 구조가 정한 상수라 사용자가 바꾸지 않음</td></tr>
+    <tr><td><strong>맨 끝의 바이트</strong></td><td class="num">2</td><td>숫자 하나를 저장하는 크기. BF16은 2바이트, FP8 KV면 1. <strong>진짜 바이트 항목은 이것</strong></td></tr>
+    </table></div>
+    <p>Llama 3.1 70B(80 레이어, KV 헤드 8개, 헤드 차원 128, BF16)를 넣고 차례로 풀어 보면, 한 토큰의 한 층에서 Key는 <code>8헤드 × 128 = 1,024개</code>의 숫자이고 Value도 1,024개라 합쳐서 2,048개입니다. 숫자 하나가 2바이트이니 4,096바이트(4KiB)이고, 80층이면 토큰당 <code>2×80×8×128×2 = 327,680 B</code>, 약 0.33MB(0.3125MiB)입니다.</p>
     <figure class="figure">
       <svg viewBox="0 0 700 250" role="img" aria-label="레이어마다 토큰별 K와 V가 쌓이는 KV cache" font-family="Pretendard Variable, Pretendard, sans-serif">
         <g font-size="12" fill="#4e5968">
@@ -152,6 +167,8 @@
     <tr><td>컨텍스트 8K</td><td class="num">2.7 GB</td><td class="num">43 GB</td><td class="num">172 GB</td></tr>
     <tr><td>컨텍스트 32K</td><td class="num">10.7 GB</td><td class="num">172 GB</td><td class="num">687 GB</td></tr>
     </table></div>
+    <p>표의 "컨텍스트"는 <strong>문맥 길이(context length)</strong>, 모델이 한 번에 보는 토큰의 총량입니다. 내가 보낸 질문만이 아니라 앞선 대화, 첨부한 문서, 모델이 지금까지 쓴 답변까지 전부 합쳐 셉니다. "문맥 창(context window)"이라고도 하고, 모델마다 최대치가 있어서 Llama 3.1은 128K(131,072) 토큰입니다. 이 한도를 넘으면 앞부분을 잘라내거나 요약해야 하고, 모델은 잘린 부분을 기억하지 못합니다. 토큰은 글자 수와 다르고, 같은 내용이라도 한국어가 영어보다 토큰을 더 쓰는 편입니다.</p>
+    <div class="formula">전체 KV cache = <b>토큰당 KV</b> × <b>문맥 길이</b> × <b>동시 요청 수</b><small>70B에서 128K를 꽉 채운 요청 하나면 327,680 B × 131,072 ≈ 43GB(40GiB)입니다. 8K의 16배이고, 이런 요청 2개면 가중치와 별개로 KV에만 86GB가 듭니다.</small></div>
     <p>8K 대화 하나는 2.7GB지만 64명이 동시에 쓰면 172GB가 됩니다. 가중치가 겨우 들어가도 메모장 놓을 자리가 없으면 서비스가 되지 않습니다. 반대로 KV를 충분히 확보하는 것이 곧 동시 처리량입니다.</p>
     <figure class="figure">
       <svg viewBox="0 0 700 220" role="img" aria-label="70B BF16 KV cache가 8K 토큰 기준 동시 요청 수에 따라 커지는 크기와 80GB 카드 용량 비교" font-family="Pretendard Variable, Pretendard, sans-serif">
@@ -216,7 +233,14 @@
     <li><strong>vLLM 기동 로그</strong>: 가중치가 차지한 메모리, KV cache로 잡힌 크기(토큰 수), 요청 길이 기준 최대 동시 처리 수가 찍힙니다. 계산값과 나란히 적어 두면 내 환경의 오버헤드가 얼마인지 거꾸로 알 수 있습니다.</li>
     <li><strong><code>nvidia-smi</code></strong>: 프로세스별 실제 사용량을 봅니다. vLLM은 예산만큼 미리 잡아 두므로 요청이 없어도 거의 꽉 찬 것처럼 보이는 게 정상입니다.</li>
     </ul>
-    <div class="callout info"><span class="label">이 글의 단위</span><p>이 글은 GB(10억 바이트)로 계산합니다. GPU 용량(80GB)도 같은 GB로 보고 근사했습니다. vLLM 로그와 <code>nvidia-smi</code>는 GiB(1024³ 바이트)나 MiB로 찍기 때문에, 같은 값이 약 7% 작게 보입니다. 예를 들어 BF16 70B의 가중치 140GB는 약 130GiB입니다.</p></div>
+    <div class="callout info"><span class="label">이 글의 단위 · GB와 GiB</span><p>이 글은 GB(10억 바이트)로 계산합니다. GPU 용량(80GB)도 같은 GB로 보고 근사했습니다. vLLM 로그와 <code>nvidia-smi</code>는 GiB(1024³ 바이트)나 MiB로 찍기 때문에, 같은 값이 약 7% 작게 보입니다. 예를 들어 BF16 70B의 가중치 140GB는 약 130GiB입니다.</p>
+    <div class="table-wrap"><table>
+    <tr><th>단위</th><th>읽는 법</th><th>기준</th><th>바이트 수</th></tr>
+    <tr><td>GB</td><td>기가바이트 (gigabyte)</td><td>10의 거듭제곱, 1000 기준</td><td class="num">10⁹ = 1,000,000,000</td></tr>
+    <tr><td>GiB</td><td>기비바이트 (gibibyte)</td><td>2의 거듭제곱, 1024 기준</td><td class="num">2³⁰ = 1,073,741,824</td></tr>
+    </table></div>
+    <p>1GiB가 1GB보다 약 7.4% 큽니다. 컴퓨터 메모리는 2진법이라 크기가 1024 단위로 떨어지는데, 예전에는 같은 "K"를 1000과 1024 두 뜻으로 써서 혼란이 생겼습니다. 그래서 1024 기준에 KiB, MiB, GiB, TiB라는 이름을 따로 붙였고, i는 binary의 "bi"에서 왔습니다. SSD 제조사는 1000 기준으로 적고 Windows는 1024 기준으로 계산하면서 단위를 "GB"로 표시해서, 1TB 디스크가 약 931GB로 보입니다.</p>
+    <p>토큰당 KV 327,680 B 정도에서는 0.33MB든 0.31MiB든 별 차이가 없지만, 수십~수백 GB에서는 7%가 수 GB라서 GPU에 들어가는지 따질 때는 단위를 맞춰야 합니다.</p></div>
 
     <h2>Quantization</h2>
     <p>가중치(필요하면 활성값과 KV까지)를 더 적은 비트로 표현해 메모리와 대역폭을 줄이는 기법입니다. 선택 기준은 GPU 세대, 품질 허용치, 서빙 엔진 지원 여부 세 가지입니다.</p>
@@ -343,6 +367,8 @@
     <tr><td>B (70B 등)</td><td>Billion</td><td>10억. 70B = 파라미터 700억 개</td></tr>
     <tr><td>B (2B, 1B 등)</td><td>Byte</td><td>바이트. 가중치 표의 "BF16 (2B)"처럼 정밀도 옆 괄호 안에 있으면 <strong>파라미터 하나의 크기</strong>를 뜻함. 1바이트 = 8비트. 모델 크기의 B(Billion)와 글자가 같아 헷갈리기 쉬움</td></tr>
     <tr><td>토큰</td><td>token</td><td>모델이 글을 자르는 단위. 한국어는 대략 글자 1~2개</td></tr>
+    <tr><td>문맥 길이</td><td>context length / context window</td><td>모델이 한 번에 보는 토큰 총량. 질문, 앞선 대화, 첨부 문서, 모델의 답까지 합친 값</td></tr>
+    <tr><td>GB / GiB</td><td>gigabyte / gibibyte</td><td>10⁹ 바이트 / 2³⁰ 바이트. GiB가 약 7.4% 큼. nvidia-smi와 vLLM 로그는 GiB·MiB 기준</td></tr>
     </table></div>
     <h3>메모리와 양자화</h3>
     <div class="table-wrap"><table>

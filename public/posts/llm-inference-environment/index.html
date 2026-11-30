@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>GPU 장수만 바꿨는데 왜 답이 달라질까: 추론 환경과 tensor parallel · naelog</title>
+  <meta name="description" content="같은 가중치라도 추론 환경에 따라 출력이 달라지는 이유, TP로 나눌 때 나누어떨어지지 않는 곳에 숨는 버그, 품질 차이를 진단하는 순서를 정리했습니다." />
+  <!-- 홈 목록에 쓰이는 정보 -->
+  <meta name="post:log" content="dev" />
+  <meta name="post:date" content="2026-11-27" />
+  <meta name="post:category" content="AI Infra" />
+  <meta name="post:tags" content="LLM 서빙, vLLM, Tensor Parallel, 재현성" />
+  <link rel="stylesheet" href="../../assets/naedevlog.css" />
+  <link rel="alternate" hreflang="en" href="../../en/posts/llm-inference-environment/" />
+  <script src="../../assets/site.js"></script>
+  <style>
+    /* 설명이 긴 표는 칸 안에서 줄바꿈한다 */
+    .table-wrap td:not(.num) { white-space: normal; min-width: 7em; }
+    .table-wrap th { white-space: nowrap; }
+    .ctrls { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 14px 18px; margin-bottom: 20px; }
+    .ctrls label { display: grid; gap: 6px; font-size: 13px; font-weight: 600; color: var(--sub); }
+    .verdict { border-radius: 12px; padding: 14px 18px; margin: 4px 0 18px; font-size: 15px; line-height: 1.6; }
+    .verdict .pill { margin-right: 6px; }
+    .verdict.ok { background: var(--blue-soft); color: var(--blue); }
+    .verdict.warn, .verdict.bad { background: var(--warn-soft); color: var(--warn); }
+    .checks { margin: 0; padding-left: 20px; font-size: 14px; color: var(--sub); }
+    .checks li { margin: 4px 0; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; margin-top: 18px; }
+    .stat { background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+    .stat small { display: block; font-size: 12.5px; color: var(--faint); font-weight: 600; }
+    .stat b { font-size: 20px; font-weight: 800; font-variant-numeric: tabular-nums; }
+    .fine { font-size: 13px; color: var(--faint); margin: 14px 0 0; }
+  </style>
+</head>
+<body>
+  <header class="site-header"><div class="inner">
+    <a class="logo" href="../../">naelog</a>
+    <nav class="nav">
+      <a href="../../dev/" aria-current="page">dev</a>
+      <a href="../../book/">book</a>
+      <a href="../../scrap/">scrap</a>
+    </nav>
+  </div></header>
+
+  <main class="wrap">
+    <h1>GPU 장수만 바꿨는데 왜 답이 달라질까: 추론 환경과 tensor parallel</h1>
+    <p class="lead">같은 모델 파일이라도 엔진, 양자화 커널, GPU를 몇 장으로 나누느냐에 따라 답이 달라질 수 있습니다. 이 글은 "모델"이 아니라 "추론 환경 전체"를 배포 단위로 봐야 하는 이유와, 품질 차이가 생겼을 때 원인을 좁혀 가는 방법을 다룹니다.</p>
+    <div class="post-meta">
+      <span>2026.11.27</span><span class="dot"></span><span>15분</span>
+      <span class="tag">LLM 서빙</span><span class="tag">vLLM</span><span class="tag">Tensor Parallel</span><span class="tag">재현성</span>
+    </div>
+
+
+    <p>LLM을 서빙하다 보면 "같은 모델이면 같은 답"을 당연하게 여기기 쉽습니다. 그런데 엔진을 올리거나, 양자화 형식을 바꾸거나, GPU 장수를 바꾼 뒤 "답이 달라졌다"는 이야기가 나오곤 합니다. GPU 메모리 계산과 vLLM의 동작 방식은 <a href="../llm-serving-memory/">LLM 서빙 시리즈</a>에 정리해 두었고, 이 글은 그와 별개로 출력이 환경에 따라 달라지는 문제를 다룹니다.</p>
+    <p>이 글의 질문은 <strong>"같은 모델, 같은 요청인데 왜 환경마다 답이 다를 수 있고, 다르면 어떻게 원인을 찾는가?"</strong>입니다.</p>
+    <ol>
+    <li><strong>추론 환경</strong>: 가중치 말고 출력을 바꾸는 여섯 가지와 그 이유</li>
+    <li><strong>Tensor parallel 다시 보기</strong>: 왜 나누는지, 설정이 무엇을 바꾸는지</li>
+    <li><strong>나누어떨어지는가</strong>: TP를 바꿀 때 버그가 숨는 세 곳과 점검기</li>
+    <li><strong>진단 순서</strong>: 품질 차이가 의심될 때 원인을 좁혀 가는 방법</li>
+    </ol>
+
+    <h2>배포 단위는 모델이 아니라 추론 환경</h2>
+    <p>"Llama 3.1 70B"라는 가중치 파일이 같아도 그걸 돌리는 환경이 다르면 출력이 미세하게, 때로는 크게 달라집니다. 그래서 "어떤 모델을 배포했나"만 적지 말고 "어떤 환경에서 돌렸나"까지 한 묶음으로 관리해야 합니다.</p>
+    <h3>같은 계산인데 왜 결과가 다를까</h3>
+    <p>GPU는 BF16, FP16 같은 소수점 숫자로 계산하는데, 이런 숫자는 <strong>더하는 순서가 바뀌면 끝자리가 달라집니다.</strong> 수학에서는 <code>(a+b)+c</code>와 <code>a+(b+c)</code>가 같지만, 컴퓨터는 중간마다 반올림을 하기 때문입니다.</p>
+    <div class="formula">BF16에서 (256 + 1) + 1 = <b>256</b>, 256 + (1 + 1) = <b>258</b><small>BF16은 256~512 구간에서 2 간격으로만 숫자를 표현합니다. 그래서 257은 256으로 반올림되고, 거기에 1을 또 더해도 256입니다. 1+1을 먼저 하면 2가 되어 258이 정확히 표현됩니다. 형식 정의로 계산한 예입니다.</small></div>
+    <p>이런 오차는 아주 작지만 수십 개 층을 지나며 쌓입니다. 그리고 다음 토큰 후보의 점수가 1등과 2등이 거의 같은 자리에서는 순위가 뒤바뀔 수 있습니다. 한 토큰이 바뀌면 그 뒤 문장은 전부 그 토큰을 보고 만들어지므로 이후 내용이 통째로 달라집니다.</p>
+    <h3>출력을 바꾸는 여섯 가지</h3>
+    <div class="table-wrap"><table>
+    <tr><th>항목</th><th>바뀌면 생기는 일</th></tr>
+    <tr><td><strong>엔진 버전</strong></td><td>vLLM 같은 추론 엔진을 올리면 내부 커널(계산 코드)과 계산 순서가 바뀔 수 있음</td></tr>
+    <tr><td><strong>GPU 분할 방식</strong></td><td>모델을 몇 장에 나누느냐(TP 2, 4, 8)에 따라 부분 합을 합치는 순서와 GPU마다 맡는 조각 크기가 달라짐</td></tr>
+    <tr><td><strong>양자화 연산 방식</strong></td><td>같은 INT4, FP8이라도 어느 단계에서 풀고 어떤 정밀도로 누적하는지가 구현마다 다름</td></tr>
+    <tr><td><strong>KV cache 형식</strong></td><td>BF16이냐 FP8이냐에 따라 저장된 Key·Value의 정밀도가 달라지고 이후 attention에 영향. <a href="../llm-serving-memory/">LLM 서빙 1편</a> 식의 "바이트"가 2에서 1로 바뀌는 부분</td></tr>
+    <tr><td><strong>드라이버</strong></td><td>드라이버와 CUDA 라이브러리(cuBLAS 등) 버전에 따라 같은 계산에 고르는 알고리즘이 바뀔 수 있음</td></tr>
+    <tr><td><strong>GPU 연결 방식</strong></td><td>NVLink냐 PCIe냐, P2P가 되느냐에 따라 GPU 간 통신 방식과 합산 순서가 달라질 수 있음</td></tr>
+    </table></div>
+    <h3>그래서 무엇을 기록하나</h3>
+    <p>배포할 때 가중치 버전뿐 아니라 위 목록 전체를 고정하고 남깁니다. 형식은 무엇이든 괜찮고, 서버마다 이런 묶음이 하나씩 있으면 됩니다.</p>
+    <pre><code># 추론 환경 기록 예시 (값은 자리표시)
+    model:            &lt;모델 저장소&gt;@&lt;커밋 해시&gt;
+    quantization:     &lt;형식&gt; (커널: &lt;이름&gt;)
+    engine:           vllm==&lt;버전&gt;
+    tensor_parallel:  &lt;장수&gt;
+    devices:          [&lt;GPU 번호&gt;, ...]
+    kv_cache_dtype:   &lt;auto | fp8&gt;
+    driver / cuda:    &lt;nvidia-smi Driver Version&gt; / &lt;torch.version.cuda&gt;
+    interconnect:     &lt;NVLink | PCIe&gt;, P2P &lt;켜짐 | 꺼짐&gt;
+    gpu:              &lt;모델명&gt; × &lt;장수&gt;</code></pre>
+    <ul>
+    <li>엔진이나 드라이버를 올릴 때 "모델은 그대로니까 괜찮겠지"라고 넘기지 않고, 기존 환경과 출력을 비교한 뒤 올립니다.</li>
+    <li>개발 환경과 운영 환경이 이 목록에서 하나라도 다르면 "테스트에서는 됐는데 운영에서는 다르게 나온다"가 생길 수 있습니다.</li>
+    <li>대부분은 뜻이 같은 수준의 작은 차이지만, 정확한 재현이 필요한 평가나 회귀 테스트에서는 이 차이가 그대로 문제가 됩니다.</li>
+    </ul>
+
+    <h2>Tensor parallel 다시 보기</h2>
+    <p><strong>TP(Tensor Parallelism, 텐서 병렬화)</strong>는 각 층의 큰 행렬(텐서)을 여러 GPU에 쪼개 올려 동시에 계산하는 방식입니다. "TP=4"는 텐서를 4등분해서 GPU 4장이 나눠 계산한다는 뜻입니다. 각 GPU는 자기 몫만 계산하고, 층마다 부분 결과를 서로 합쳐(all-reduce) 하나의 답을 만듭니다(<a href="../llm-serving-runtime/">LLM 서빙 2편</a>).</p>
+    <h3>나누는 첫 번째 이유는 속도가 아니라 메모리</h3>
+    <div class="table-wrap"><table>
+    <tr><th>목적</th><th>설명</th></tr>
+    <tr><td><strong>메모리 (1순위)</strong></td><td>70B BF16 가중치는 약 130GiB라 80GiB 한 장에 아예 안 들어감. 나눠야 올라감</td></tr>
+    <tr><td><strong>속도 (2순위)</strong></td><td>GPU마다 자기 몫만 읽고 계산하니 요청 하나의 처리 시간이 줄어듦. 다만 층마다 통신 비용이 붙음</td></tr>
+    <tr><td><strong>품질</strong></td><td>같은 계산을 나눠 할 뿐이라 이론상 영향이 없어야 정상. 답을 더 좋게 만들어 주지 않음</td></tr>
+    </table></div>
+    <p>TP를 올리면 계산은 줄지만 통신이 늘어서, 어느 지점부터는 이득이 줄고 오히려 느려지기도 합니다. NVLink처럼 GPU 사이가 빠르면 유리하고 PCIe만 있으면 통신이 병목이 됩니다. 그래서 보통은 <strong>"들어가는 최소한의 TP"</strong>가 가장 효율적입니다. 비슷한 이름의 나누기 방식도 같이 알아 두면 설정 파일을 읽기 쉽습니다.</p>
+    <div class="table-wrap"><table>
+    <tr><th>약자</th><th>무엇을 나누나</th><th>예</th></tr>
+    <tr><td>TP · Tensor Parallelism</td><td>한 층 안의 행렬을 가로·세로로</td><td>모든 GPU가 80개 층 전부를 1/4씩 맡음</td></tr>
+    <tr><td>PP · Pipeline Parallelism</td><td>층을 위아래 구간으로</td><td>1~40층은 GPU A, 41~80층은 GPU B</td></tr>
+    <tr><td>DP · Data Parallelism</td><td>모델을 통째로 복제하고 요청을 나눔</td><td>같은 모델 서버 2개 + 로드밸런서. <a href="../llm-serving-operations/">LLM 서빙 3편</a>의 복제본</td></tr>
+    <tr><td>EP · Expert Parallelism</td><td>MoE 모델의 전문가들을 GPU별로</td><td>전문가 64개를 8장에 8개씩</td></tr>
+    </table></div>
+    <h3>설정에서 TP와 GPU 지정 읽기</h3>
+    <p>Docker Compose로 vLLM을 띄우면 TP 설정과 GPU 지정이 이런 모양으로 들어갑니다.</p>
+    <pre><code>services:
+      vllm:
+        image: vllm/vllm-openai:&lt;버전&gt;
+        command: --model &lt;모델&gt; --tensor-parallel-size 2     # 몇 장으로 쪼갤지
+        deploy:
+          resources:
+            reservations:
+              devices:
+                - driver: nvidia
+                  device_ids: ['0', '1']                       # 어느 장을 쓸지
+                  capabilities: [gpu]</code></pre>
+    <ul>
+    <li><strong><code>--tensor-parallel-size</code></strong>: 몇 장으로 쪼갤지. 4를 2로 바꾸면 GPU당 가중치가 1/4에서 1/2로 늘어납니다.</li>
+    <li><strong><code>device_ids</code></strong>: 서버의 GPU 0~7번 중 어느 장을 컨테이너에 줄지. Compose 없이 띄울 때는 <code>CUDA_VISIBLE_DEVICES=0,1</code>이 같은 역할입니다.</li>
+    <li>두 값의 <strong>개수는 맞아야</strong> 합니다. TP=2인데 GPU를 4장 주면 2장이 놀고, TP=4인데 2장만 보이면 기동에 실패합니다.</li>
+    </ul>
+    <p>한 줄로 줄이면 <strong>TP는 몇 장으로 쪼갤지, device_ids는 어느 장을 쓸지</strong>입니다. TP를 줄일 때는 메모리부터 다시 계산합니다. 70B BF16이면 TP=2에서 장당 약 65GiB라, 80GiB 카드는 가중치만으로 80% 넘게 차서 KV 자리가 거의 남지 않습니다. 그래서 TP를 줄일 때는 양자화를 함께 쓰거나 더 큰 메모리 GPU가 필요합니다.</p>
+
+    <h2>TP를 바꾸면 품질이 달라질 수 있을까</h2>
+    <p>정상이라면 아닙니다. TP는 수학적으로 같은 계산을 나눠 하는 것이라 끝자리 수준의 차이만 생겨야 하고, Llama 같은 표준 구조는 TP 2든 4든 8이든 품질 차이를 체감하기 어렵습니다. 그런데 특정 TP에서만 답이 눈에 띄게 나빠지는 일이 실제로 생깁니다. 이때는 두 종류의 차이를 구분하는 것이 출발점입니다.</p>
+    <div class="table-wrap"><table>
+    <tr><th></th><th>미세 오차 누적</th><th>특수 경로의 버그</th></tr>
+    <tr><td>원인</td><td>합산 순서가 바뀐 반올림 차이</td><td>그 TP에서만 타는 코드 경로의 버그나 경계 조건</td></tr>
+    <tr><td>크기</td><td>같은 환경에서 반복할 때의 흔들림과 비슷</td><td>흔들림 범위를 크게 벗어남</td></tr>
+    <tr><td>나타나는 위치</td><td>긴 출력의 뒤쪽으로 갈수록 서서히 커짐</td><td>프롬프트 앞부분부터 이미 큼</td></tr>
+    <tr><td>눈으로 보면</td><td>표현이 조금 다르고 뜻은 같음</td><td>엉뚱한 언어가 섞이거나, 괄호·따옴표가 안 닫히거나, 출력이 중간에 끊김</td></tr>
+    <tr><td>대응</td><td>대부분 허용. 재현이 필요하면 환경을 고정</td><td>원인 경로를 피하는 TP로 바꾸고 엔진에 보고</td></tr>
+    </table></div>
+    <figure class="figure">
+      <svg viewBox="0 0 700 226" role="img" aria-label="토큰 위치에 따른 기준과의 확률 차이: 미세 오차는 뒤로 갈수록 서서히 커지고, 특수 경로 버그는 앞쪽부터 크게 벌어지는 개념도" font-family="Pretendard Variable, Pretendard, sans-serif">
+        <rect x="60" y="166" width="580" height="24" fill="#f2f4f6"/>
+        <g stroke="#d1d6db" stroke-width="1.5" fill="none"><path d="M60 18 v172 h580"/></g>
+        <path d="M60 182 C 250 180, 450 168, 640 132" fill="none" stroke="#b0b8c1" stroke-width="3"/>
+        <path d="M60 182 L85 180 L95 70 L130 62 L170 72 L210 58 L260 68 L310 60 L360 70 L410 57 L460 66 L510 60 L560 71 L610 59 L640 64" fill="none" stroke="#3182f6" stroke-width="3"/>
+        <g font-size="12" fill="#4e5968">
+          <text x="0" y="12">기준과의 확률 차이 ↑</text>
+          <text x="350" y="212" text-anchor="middle">토큰 위치 →</text>
+          <text x="70" y="183" font-size="11" fill="#8b95a1">같은 환경 반복 시 흔들림 범위</text>
+          <text x="300" y="42" font-weight="700" fill="#3182f6">특수 경로 버그: 앞쪽부터 크게 벌어짐</text>
+          <text x="380" y="150">미세 오차 누적: 뒤로 갈수록 서서히</text>
+        </g>
+      </svg>
+      <figcaption>모양만 보여 주는 개념도입니다. 차이가 흔들림 범위를 벗어나는지, 어디서부터 벌어지는지 두 가지만 봐도 방향이 갈립니다.</figcaption>
+    </figure>
+    <p>추론 엔진의 커널은 흔한 크기 조합에 맞춰 개발되고 테스트됩니다. TP를 바꾸면 GPU마다 맡는 조각의 크기가 바뀌고, 그 크기가 평소와 다르면 잘 쓰이지 않던 경로를 타게 됩니다. 그래서 핵심 질문은 하나입니다. <strong>"이 TP에서 각 조각이 깔끔하게 나누어떨어지는가?"</strong></p>
+
+    <h2>나누어떨어지는가: 버그가 숨는 세 곳</h2>
+    <h3>KV 헤드 수보다 TP가 클 때</h3>
+    <p><a href="../llm-serving-memory/">LLM 서빙 1편</a>에서 본 GQA 모델은 KV 헤드 수가 attention 헤드 수보다 훨씬 적습니다. KV 헤드를 GPU에 나눠 줄 때 TP가 KV 헤드 수 이하면 장마다 서로 다른 헤드를 맡지만, TP가 더 크면 헤드가 모자라서 <strong>같은 헤드를 여러 장에 복제</strong>해야 합니다. vLLM도 이 경우 복제 배수를 따로 계산하는 별도 경로를 탑니다.</p>
+    <figure class="figure">
+      <svg viewBox="0 0 700 226" role="img" aria-label="KV 헤드 4개를 GPU 4장에는 하나씩 나누고, GPU 8장에는 두 장씩 같은 헤드를 복제해 나누는 모습" font-family="Pretendard Variable, Pretendard, sans-serif">
+        <text x="0" y="18" font-size="13" font-weight="700" fill="#191f28">TP=4: KV 헤드 4개를 한 장에 하나씩</text>
+        <g fill="#fff" stroke="#e5e8eb"><rect x="0" y="28" width="166" height="58" rx="10"/><rect x="174" y="28" width="166" height="58" rx="10"/><rect x="348" y="28" width="166" height="58" rx="10"/><rect x="522" y="28" width="166" height="58" rx="10"/></g>
+        <g fill="#90c2ff"><rect x="43" y="52" width="80" height="26" rx="6"/><rect x="217" y="52" width="80" height="26" rx="6"/><rect x="391" y="52" width="80" height="26" rx="6"/><rect x="565" y="52" width="80" height="26" rx="6"/></g>
+        <g font-size="12" text-anchor="middle">
+          <g fill="#8b95a1"><text x="83" y="45">GPU 0</text><text x="257" y="45">GPU 1</text><text x="431" y="45">GPU 2</text><text x="605" y="45">GPU 3</text></g>
+          <g fill="#191f28"><text x="83" y="70">헤드 1</text><text x="257" y="70">헤드 2</text><text x="431" y="70">헤드 3</text><text x="605" y="70">헤드 4</text></g>
+        </g>
+        <text x="0" y="122" font-size="13" font-weight="700" fill="#191f28">TP=8: 헤드가 장 수보다 적어 두 장씩 같은 헤드를 복제</text>
+        <g fill="#fff" stroke="#e5e8eb">
+          <rect x="0" y="132" width="80" height="58" rx="8"/><rect x="86" y="132" width="80" height="58" rx="8"/><rect x="172" y="132" width="80" height="58" rx="8"/><rect x="258" y="132" width="80" height="58" rx="8"/>
+          <rect x="344" y="132" width="80" height="58" rx="8"/><rect x="430" y="132" width="80" height="58" rx="8"/><rect x="516" y="132" width="80" height="58" rx="8"/><rect x="602" y="132" width="80" height="58" rx="8"/>
+        </g>
+        <g fill="#90c2ff"><rect x="6" y="156" width="68" height="26" rx="6"/><rect x="178" y="156" width="68" height="26" rx="6"/><rect x="350" y="156" width="68" height="26" rx="6"/><rect x="522" y="156" width="68" height="26" rx="6"/></g>
+        <g fill="#3182f6"><rect x="92" y="156" width="68" height="26" rx="6"/><rect x="264" y="156" width="68" height="26" rx="6"/><rect x="436" y="156" width="68" height="26" rx="6"/><rect x="608" y="156" width="68" height="26" rx="6"/></g>
+        <g font-size="11" text-anchor="middle">
+          <g fill="#8b95a1"><text x="40" y="149">GPU 0</text><text x="126" y="149">GPU 1</text><text x="212" y="149">GPU 2</text><text x="298" y="149">GPU 3</text><text x="384" y="149">GPU 4</text><text x="470" y="149">GPU 5</text><text x="556" y="149">GPU 6</text><text x="642" y="149">GPU 7</text></g>
+          <g fill="#191f28"><text x="40" y="173">헤드 1</text><text x="212" y="173">헤드 2</text><text x="384" y="173">헤드 3</text><text x="556" y="173">헤드 4</text></g>
+          <g fill="#fff" font-weight="700"><text x="126" y="173">헤드 1 복제</text><text x="298" y="173">헤드 2 복제</text><text x="470" y="173">헤드 3 복제</text><text x="642" y="173">헤드 4 복제</text></g>
+        </g>
+        <text x="0" y="216" font-size="12" fill="#4e5968">복제한 헤드를 나눠 주는 경로는 TP가 KV 헤드 수보다 클 때만 쓰입니다.</text>
+      </svg>
+      <figcaption>KV 헤드 4개짜리 모델로 그린 예시입니다. KV cache도 복제된 만큼 장마다 같은 내용을 따로 들고 있게 됩니다.</figcaption>
+    </figure>
+    <p>복제 자체는 정상 기능이지만, 흔히 쓰는 TP(KV 헤드 수 이하)보다 덜 쓰이는 경로라 버그가 드러나기 쉽습니다. 메모리 면에서도 손해입니다. 복제한 헤드의 KV를 장마다 따로 들고 있으니, TP를 늘려도 KV 자리가 기대만큼 늘지 않습니다.</p>
+    <h3>조각이 양자화 묶음 경계에 걸릴 때</h3>
+    <p><a href="../llm-serving-memory/">LLM 서빙 1편</a>에서 본 것처럼 INT4는 가중치를 128개 정도씩 묶고 묶음마다 스케일을 둡니다. TP로 행렬을 자르면 GPU마다 받는 조각 크기는 이렇게 됩니다.</p>
+    <div class="formula">GPU당 조각 = <b>나눌 차원 크기</b> ÷ <b>TP</b><small>이 값이 양자화 묶음 크기(예: 128)의 배수여야 묶음이 GPU 사이에서 잘리지 않습니다. 배수가 아니면 대개 기동 단계에서 거부되고, 배수이더라도 GPU당 묶음이 딱 1개처럼 작아지면 커널이 경계 조건으로 처리하는 경로를 탑니다.</small></div>
+    <p>특히 MoE 모델은 전문가 하나하나가 작아서 이 조각이 금방 작아집니다. 전체 모델은 수백 B여도 전문가 하나의 중간 차원은 수백~수천이라, TP를 키우면 GPU당 조각이 묶음 몇 개 수준까지 내려갑니다.</p>
+    <h3>조각이 커널의 최소 단위와 맞지 않을 때</h3>
+    <p>빠른 커널은 일을 일정 크기의 타일로 잘라 처리하고, 그래서 조각 크기가 타일의 배수여야 합니다. 예를 들어 vLLM이 4비트 모델에 쓰는 Marlin 커널은 GPU당 출력 쪽 크기가 64의 배수여야 합니다. 헤드 수가 적은 층, 예를 들어 선형 어텐션을 섞은 혼합 구조 모델의 일부 층은 TP로 나누면 GPU당 크기가 64보다 작아지거나 배수에서 벗어날 수 있습니다. 운이 좋으면 기동 단계에서 에러로 멈추고, 운이 나쁘면 뜨기는 하는데 결과가 이상합니다.</p>
+    <div class="table-wrap"><table>
+    <tr><th>숨는 곳</th><th>확인할 값</th><th>위험 신호</th></tr>
+    <tr><td><strong>KV 헤드 복제</strong></td><td><code>num_key_value_heads</code>와 TP</td><td>TP &gt; KV 헤드 수</td></tr>
+    <tr><td><strong>양자화 묶음 경계</strong></td><td>나눌 차원 ÷ TP와 묶음 크기(<code>group_size</code>)</td><td>배수가 아님, 또는 GPU당 묶음 1~2개</td></tr>
+    <tr><td><strong>커널 최소 단위</strong></td><td>헤드 수가 적은 층의 GPU당 크기</td><td>커널 타일 단위(예: 64)의 배수가 아님</td></tr>
+    </table></div>
+
+    <h3>공개 모델로 계산해 보기</h3>
+    <p>Llama 3.1 70B의 <code>config.json</code>은 attention 헤드 64개, KV 헤드 8개, feed-forward 중간 차원 28,672입니다. INT4 묶음 크기 128을 가정하고 TP별로 나눠 보면 이렇습니다.</p>
+    <div class="table-wrap"><table>
+    <tr><th>TP</th><th>GPU당 attention 헤드</th><th>GPU당 KV 헤드</th><th>GPU당 FFN 조각</th><th>조각 속 묶음 수</th><th>판정</th></tr>
+    <tr><td class="num">2</td><td class="num">32</td><td class="num">4</td><td class="num">14,336</td><td class="num">112</td><td>깔끔</td></tr>
+    <tr><td class="num">4</td><td class="num">16</td><td class="num">2</td><td class="num">7,168</td><td class="num">56</td><td>깔끔</td></tr>
+    <tr><td class="num">8</td><td class="num">8</td><td class="num">1</td><td class="num">3,584</td><td class="num">28</td><td>깔끔</td></tr>
+    <tr><td class="num">16</td><td class="num">4</td><td class="num">1 (2배 복제)</td><td class="num">1,792</td><td class="num">14</td><td>KV 복제 경로</td></tr>
+    </table></div>
+    <p>표준 구조의 큰 dense 모델은 TP 8까지 모든 값이 넉넉하게 나누어떨어집니다. 이런 모델에서 TP 때문에 품질이 흔들리는 일이 드문 이유입니다. 반대로 KV 헤드가 적거나, 전문가가 작은 MoE이거나, 층 종류가 섞인 새 구조는 작은 TP에서도 위험 신호가 켜질 수 있습니다. 아래 점검기에 내 모델의 <code>config.json</code> 값을 넣어 보세요.</p>
+
+    <div class="figure" id="tpcheck">
+      <div class="ctrls">
+        <label for="h">attention 헤드 수<input id="h" type="number" min="1" step="1" value="64"></label>
+        <label for="kv">KV 헤드 수<input id="kv" type="number" min="1" step="1" value="8"></label>
+        <label for="d">나눌 차원 (FFN·전문가 중간 차원)<input id="d" type="number" min="1" step="1" value="28672"></label>
+        <label for="gs">양자화 묶음 크기<select id="gs">
+          <option value="0">양자화 안 함</option>
+          <option value="64">64</option>
+          <option value="128" selected>128</option>
+        </select></label>
+        <label for="km">커널 최소 단위<input id="km" type="number" min="1" step="1" value="64"></label>
+        <label for="tp">TP<select id="tp">
+          <option value="1">1</option><option value="2">2</option><option value="4">4</option><option value="8" selected>8</option><option value="16">16</option>
+        </select></label>
+      </div>
+      <div class="verdict" id="verdict"><strong class="pill">판정</strong> <span></span></div>
+      <ul class="checks" id="checks"></ul>
+      <div class="stats">
+        <div class="stat"><small>GPU당 attention 헤드</small><b id="sH">–</b></div>
+        <div class="stat"><small>GPU당 KV 헤드</small><b id="sKV">–</b></div>
+        <div class="stat"><small>KV 복제 배수</small><b id="sR">–</b></div>
+        <div class="stat"><small>GPU당 조각</small><b id="sD">–</b></div>
+        <div class="stat"><small>조각 속 묶음 수</small><b id="sG">–</b></div>
+      </div>
+      <p class="fine">흔한 함정 세 가지만 보는 간단한 점검기입니다. 실제 규칙은 엔진, 커널, 모델 구조마다 다르고, MoE는 전문가 중간 차원(<code>moe_intermediate_size</code>)을 넣어야 합니다. 통과해도 품질이 같다는 보장은 아니므로 아래 진단 순서로 확인합니다.</p>
+    </div>
+
+    <h2>품질 차이를 진단하는 순서</h2>
+    <p>"특정 환경에서 답이 이상하다"는 보고를 받았을 때 원인을 좁혀 가는 순서입니다. 핵심은 감으로 고르지 않고, 숫자로 비교하고, 한 번에 하나씩 바꾸는 것입니다.</p>
+    <ol>
+    <li><strong>기준 환경과 흔들림 폭을 정한다.</strong> 정상이라고 믿을 수 있는 환경 하나를 기준으로 삼고, 같은 요청을 기준 환경에 여러 번 보내 스스로 흔들리는 폭부터 잽니다. 이 폭 안이면 "같다", 밖이면 "다르다"입니다.</li>
+    <li><strong>한 번에 하나만 바꾼다.</strong> 위의 여섯 가지 중 하나만 다른 두 환경을 비교합니다. TP만 바꿔 보는 것은 간단하면서도 강력한 첫 실험입니다.</li>
+    <li><strong>토큰별 확률로 비교한다.</strong> 눈으로 읽으면 "조금 이상한데?"에서 멈추기 쉽습니다. 아래 지표로 숫자를 남깁니다.</li>
+    <li><strong>어디서부터 벌어지는지 본다.</strong> 앞의 개념도처럼, 뒤로 갈수록 서서히 커지면 미세 오차, 프롬프트 앞부분부터 크면 특수 경로를 의심합니다.</li>
+    <li><strong>바꾸지 않은 것을 지운다.</strong> A와 B 사이에 그대로였던 것은 범인이 아닙니다. TP만 바꿨는데 결과가 갈렸다면 엔진 버전, 드라이버, 장비, KV 형식은 후보에서 빠집니다.</li>
+    <li><strong>나누어떨어짐을 점검한다.</strong> 남은 후보가 GPU 분할이면 위의 세 곳을 확인하고, 필요하면 층별로 경로를 바꿔 가며 더 좁힙니다.</li>
+    </ol>
+    <h3>비교에 쓰는 지표</h3>
+    <div class="table-wrap"><table>
+    <tr><th>지표</th><th>뜻</th><th>좋은 방향</th></tr>
+    <tr><td>기준과의 차이 (토큰당 평균)</td><td>같은 자리에서 두 환경의 확률 분포가 얼마나 다른가</td><td>흔들림 폭 안</td></tr>
+    <tr><td>기준 답의 로그 확률</td><td>기준 환경이 쓴 답을 비교 환경이 얼마나 그럴듯하게 보나</td><td>0에 가까울수록</td></tr>
+    <tr><td>엉뚱한 문자 체계 후보 확률</td><td>한국어 답에 다른 언어의 문자가 끼어들 가능성</td><td>작을수록</td></tr>
+    <tr><td>구조 토큰 확률</td><td>괄호, 따옴표, 코드 블록을 제대로 닫는 토큰의 확률</td><td>클수록</td></tr>
+    </table></div>
+    <p>뒤의 두 지표는 사람 눈에 가장 먼저 띄는 증상을 숫자로 바꾼 것입니다. 코드나 SQL을 만드는 서비스라면 구조 토큰 확률이 특히 민감한 지표가 됩니다. vLLM의 OpenAI 호환 API는 프롬프트 토큰의 확률(<code>prompt_logprobs</code>)을 돌려줄 수 있어서, 기준 답을 프롬프트로 넣으면 이 값들을 모두 구할 수 있습니다.</p>
+    <pre><code># 질문 + 기준 환경의 답을 프롬프트로 넣고, 각 토큰의 로그 확률만 받는다
+    curl -s localhost:8000/v1/completions -H 'Content-Type: application/json' -d '{
+      "model": "&lt;모델&gt;",
+      "prompt": "&lt;질문&gt;&lt;기준 환경의 답&gt;",
+      "max_tokens": 1,
+      "temperature": 0,
+      "prompt_logprobs": 20
+    }'
+    # 답 부분 토큰의 로그 확률을 더하면 "기준 답의 로그 확률"
+    # 상위 20개 후보 중 특정 문자 체계나 구조 토큰의 확률을 더하면 나머지 두 지표</code></pre>
+    <p>vLLM은 기본 설정에서 후보를 최대 20개까지 돌려줍니다(<code>--max-logprobs</code>로 조정). 옵션 이름과 응답 형식은 버전마다 다를 수 있으니 쓰는 버전의 문서를 확인합니다.</p>
+    <h3>원인이 GPU 분할로 좁혀졌다면</h3>
+    <div class="table-wrap"><table>
+    <tr><th>방법</th><th>언제</th><th>대가</th></tr>
+    <tr><td>나누어떨어지는 TP로 바꾸기</td><td>위험 신호가 꺼지는 TP가 있고 메모리가 들어갈 때</td><td>TP를 줄이면 장당 메모리 부담이 커짐</td></tr>
+    <tr><td>TP를 줄이고 복제본(DP) 늘리기</td><td>작은 TP로도 모델이 들어갈 때</td><td>복제본마다 가중치를 따로 올림. 처리량은 오히려 좋아지기도 함(LLM 서빙 3편)</td></tr>
+    <tr><td>PP 섞기</td><td>TP를 더 못 키우는데 메모리가 모자랄 때</td><td>파이프라인 빈틈만큼 지연 증가</td></tr>
+    <tr><td>다른 양자화 형식·커널</td><td>문제가 특정 커널 경로에 있을 때</td><td>품질 재검증 필요</td></tr>
+    <tr><td>엔진 업그레이드, 이슈 보고</td><td>같은 증상의 수정이 올라왔거나 재현 조건을 정리했을 때</td><td>업그레이드 후 위 비교를 다시 해야 함</td></tr>
+    </table></div>
+    <p>원인을 확정하기 전이라도, 기준과 같은 결과가 나오는 설정이 있으면 운영은 그쪽으로 먼저 옮기고 원인 분석은 운영에 영향 없는 장비에서 이어 가는 것이 안전합니다.</p>
+    <div class="callout info"><span class="label">정리</span><p>TP는 메모리(1순위)와 속도(2순위)를 위한 장치이고 품질을 올려 주지 않습니다. 이론상 품질은 같아야 하므로, TP를 바꿀 때는 <strong>나누어떨어지는지 먼저 계산하고, 기준 환경과 토큰별 확률을 비교해 검증</strong>합니다. 반대로 품질 문제가 의심되면 TP를 바꿔 보는 것이 간단하고 강력한 진단법입니다.</p></div>
+
+    <h2 id="glossary">용어 사전 (약자 풀이)</h2>
+    <p>이 글에 나오는 약자를 모았습니다. KV cache, 양자화 용어는 <a href="../llm-serving-memory/#glossary">LLM 서빙 1편</a>, NCCL, NVLink 같은 GPU 용어는 <a href="../llm-serving-runtime/#glossary">LLM 서빙 2편</a> 용어 사전에 있습니다.</p>
+    <div class="table-wrap"><table>
+    <tr><th>약자</th><th>풀네임</th><th>쉬운 뜻</th></tr>
+    <tr><td>TP</td><td>Tensor Parallelism</td><td>한 층의 행렬을 여러 GPU에 쪼개 동시에 계산</td></tr>
+    <tr><td>PP</td><td>Pipeline Parallelism</td><td>층을 구간으로 잘라 GPU마다 다른 구간을 맡김</td></tr>
+    <tr><td>DP</td><td>Data Parallelism</td><td>모델을 통째로 복제하고 요청을 나눠 처리</td></tr>
+    <tr><td>EP</td><td>Expert Parallelism</td><td>MoE의 전문가들을 GPU별로 나눠 맡김</td></tr>
+    <tr><td>MoE</td><td>Mixture of Experts</td><td>여러 "전문가" 신경망 중 일부만 골라 쓰는 구조</td></tr>
+    <tr><td>GQA</td><td>Grouped Query Attention</td><td>Query 헤드 여러 개가 KV 헤드 하나를 같이 쓰는 구조. KV 헤드 수가 적음</td></tr>
+    <tr><td>선형 어텐션</td><td>linear attention</td><td>문맥이 길어져도 계산량이 길이에 비례해서만 늘도록 바꾼 attention. 일반 attention과 섞어 쓰는 모델이 있음</td></tr>
+    <tr><td>all-reduce</td><td>all-reduce</td><td>GPU마다 가진 부분 결과를 모두 더해 모두에게 나눠 주는 통신</td></tr>
+    <tr><td>P2P</td><td>Peer-to-Peer</td><td>GPU끼리 CPU 메모리를 거치지 않고 직접 주고받는 것</td></tr>
+    <tr><td>group_size</td><td>quantization group size</td><td>스케일 하나를 같이 쓰는 가중치 묶음 크기. 보통 128</td></tr>
+    <tr><td>Marlin</td><td>(4비트 연산 커널 이름)</td><td>INT4 가중치로 행렬 곱을 빠르게 하는 커널. vLLM이 4비트 모델에 씀</td></tr>
+    <tr><td>logprob</td><td>log probability</td><td>확률에 로그를 씌운 값. 0에 가까울수록 확률이 높음</td></tr>
+    <tr><td>device_ids</td><td>(Docker Compose 설정)</td><td>컨테이너에 줄 GPU 번호 목록</td></tr>
+    </table></div>
+
+    <p class="caption">이 글의 메모리는 GiB로 적었습니다. 모델 구조 값은 공개된 <code>config.json</code> 기준이고, 확률 차이 그림은 모양만 보여 주는 개념도입니다. 부동소수점 예시는 BF16 형식 정의로 계산한 값입니다.</p>
+
+  </main>
+  <footer class="site-footer">naelog · dev</footer>
+
+  <script>
+    (function () {
+      var $ = function (id) { return document.getElementById(id); };
+      function n(id) { return Math.max(parseInt($(id).value, 10) || 1, 1); }
+      function fmt(x) { return x.toLocaleString('ko-KR', {maximumFractionDigits: 2}); }
+      function run() {
+        var h = n('h'), kv = n('kv'), d = n('d'), km = n('km'), tp = n('tp'), gs = parseInt($('gs').value, 10) || 0;
+        var bad = [], warn = [], ok = [];
+        if (h % tp) bad.push('attention 헤드 ' + h + '개가 TP ' + tp + '로 나누어떨어지지 않습니다. 대부분 엔진이 기동을 거부합니다.');
+        else ok.push('attention 헤드는 GPU당 ' + (h / tp) + '개로 나뉩니다.');
+        var kvPer = '–', rep = 1;
+        if (tp >= kv) {
+          if (tp % kv) bad.push('TP ' + tp + '가 KV 헤드 ' + kv + '개의 배수가 아니라 복제로도 고르게 나눌 수 없습니다.');
+          else { rep = tp / kv; kvPer = 1; if (rep > 1) warn.push('TP가 KV 헤드 수보다 커서 같은 KV 헤드를 ' + rep + '장씩 복제합니다. 덜 쓰이는 경로이고, 복제한 만큼 KV 메모리 이득도 줄어듭니다.'); else ok.push('KV 헤드가 GPU당 1개로 딱 맞게 나뉩니다.'); }
+        } else if (kv % tp) bad.push('KV 헤드 ' + kv + '개가 TP ' + tp + '로 나누어떨어지지 않습니다.');
+        else { kvPer = kv / tp; ok.push('KV 헤드는 GPU당 ' + kvPer + '개로 나뉩니다.'); }
+        var slice = d / tp, groups = '–';
+        if (d % tp) bad.push('나눌 차원 ' + fmt(d) + '이 TP ' + tp + '로 나누어떨어지지 않습니다.');
+        else {
+          if (gs) {
+            groups = slice / gs;
+            if (slice % gs) bad.push('GPU당 조각 ' + fmt(slice) + '이 묶음 크기 ' + gs + '의 배수가 아니라 묶음이 GPU 사이에서 잘립니다.');
+            else if (groups <= 2) warn.push('GPU당 조각 속 묶음이 ' + groups + '개뿐입니다. 커널이 경계 조건으로 처리하는 경로를 탈 수 있습니다.');
+            else ok.push('GPU당 조각 ' + fmt(slice) + '은 묶음 ' + groups + '개로 깔끔합니다.');
+          }
+          if (slice % km) bad.push('GPU당 조각 ' + fmt(slice) + '이 커널 최소 단위 ' + km + '의 배수가 아닙니다.');
+        }
+        var v = $('verdict'), cls, pill, msg;
+        if (bad.length) { cls = 'bad'; pill = '나누어떨어지지 않음'; msg = '기동이 거부되거나, 뜨더라도 결과를 믿기 어렵습니다. 다른 TP를 고르세요.'; }
+        else if (warn.length) { cls = 'warn'; pill = '드문 경로'; msg = '돌아가기는 하지만 흔히 쓰이지 않는 경로를 탑니다. 기준 환경과 토큰별 확률을 꼭 비교하세요.'; }
+        else { cls = 'ok'; pill = '깔끔'; msg = '흔한 함정 세 가지에는 걸리지 않습니다.'; }
+        v.className = 'verdict ' + cls; v.children[0].textContent = pill; v.children[1].textContent = msg;
+        var ul = $('checks'); ul.innerHTML = '';
+        bad.concat(warn, ok).forEach(function (t) { var li = document.createElement('li'); li.textContent = t; ul.appendChild(li); });
+        $('sH').textContent = h % tp ? '–' : h / tp;
+        $('sKV').textContent = kvPer;
+        $('sR').textContent = (tp >= kv && tp % kv === 0) ? rep + '배' : '1배';
+        $('sD').textContent = d % tp ? '–' : fmt(slice);
+        $('sG').textContent = gs && !(d % tp) ? fmt(groups) : '–';
+      }
+      ['h', 'kv', 'd', 'gs', 'km', 'tp'].forEach(function (id) { $(id).addEventListener('input', run); $(id).addEventListener('change', run); });
+      run();
+    })();
+  </script>
+  <script src="../../assets/edit.js"></script>
+</body>
+</html>

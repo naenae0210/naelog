@@ -110,8 +110,23 @@
     </table></div>
     <p>In "Chulsoo bought an apple. He…", when processing "He", matching the Query of "He" against the Keys of earlier tokens shows "Chulsoo" fits best. So the model takes Chulsoo's Value and understands "He = Chulsoo".</p>
     <p>In other words, every new token needs <strong>the Keys and Values of all earlier tokens</strong>. Recomputing them each time would be wasteful, so the Transformer stores the Key and Value of every processed token in every layer and reuses them. That storage is the <strong>KV cache</strong>, the conversation notepad in the analogy above. Each of the 80 layers makes its own Keys and Values, which is why the formula below multiplies by the number of layers. And the longer the conversation, the thicker the notepad; the more users, the more notepads, so the total grows with length and user count.</p>
+    <div class="callout info">
+    <span class="label">A common misunderstanding · layers are not slots for kinds of information</span>
+    <p>It is not that layer 1 holds "name (Key) and Chulsoo (Value)" and layer 2 holds "age and 22". Layers are <strong>stages that understand the same token more and more deeply</strong>. A token starts as a bundle of numbers (a vector), gets processed a little in layer 1, the result moves up to layer 2 and gets processed again, and so on up to layer 80.</p>
+    <p>For "He", the lower layers work at the grammatical level ("a pronoun, in subject position"), the middle layers link it to the earlier "Chulsoo" ("He = Chulsoo"), and the upper layers look at the whole context to prepare the next word. It is an analogy to help understanding, not a claim that layers split this cleanly.</p>
+    <p>What matters is that <strong>every layer makes its own Query, Key and Value</strong>. For the same token, the Key in layer 1 and the Key in layer 40 are different values, because the token's vector has been processed further by then. So the KV cache has to be stored separately per token and per layer.</p>
+    </div>
     <div class="formula">KV per token = 2(K,V) × <b>layers</b> × <b>KV heads</b> × <b>head dim</b> × <b>bytes</b></div>
-    <p>For Llama 3.1 70B (80 layers, 8 KV heads, head dim 128, BF16) that is <code>2×80×8×128×2 = 327,680 B</code> per token, about 0.33MB.</p>
+    <p>The number 2 shows up twice in the formula, which is easy to mix up. Term by term:</p>
+    <div class="table-wrap"><table>
+    <tr><th>Term</th><th>70B value</th><th>Meaning</th></tr>
+    <tr><td><strong>The leading 2</strong></td><td class="num">2</td><td>Not bytes: it means storing <strong>two kinds</strong>, K and V</td></tr>
+    <tr><td><strong>Layers</strong></td><td class="num">80</td><td>Each layer stores its own, so multiply</td></tr>
+    <tr><td><strong>KV heads</strong></td><td class="num">8</td><td>Attention looks from several "viewpoints" at once. One head might look at "who this refers to", another at "grammatically nearby words". Each viewpoint is a head</td></tr>
+    <tr><td><strong>Head dim</strong></td><td class="num">128</td><td>How many numbers are in one head's Key (or Value) vector. A constant fixed by the model architecture, not something you change</td></tr>
+    <tr><td><strong>The trailing bytes</strong></td><td class="num">2</td><td>The size of one stored number. 2 bytes for BF16, 1 for an FP8 KV cache. <strong>This is the real bytes term</strong></td></tr>
+    </table></div>
+    <p>Plug in Llama 3.1 70B (80 layers, 8 KV heads, head dim 128, BF16) and unpack it: for one token in one layer, the Key is <code>8 heads × 128 = 1,024</code> numbers and the Value is another 1,024, so 2,048 together. At 2 bytes each that is 4,096 bytes (4KiB), and across 80 layers it is <code>2×80×8×128×2 = 327,680 B</code> per token, about 0.33MB (0.3125MiB).</p>
     <figure class="figure">
       <svg viewBox="0 0 700 250" role="img" aria-label="KV cache: K and V per token stacked in every layer" font-family="Pretendard Variable, Pretendard, sans-serif">
         <g font-size="12" fill="#4e5968">
@@ -152,6 +167,8 @@
     <tr><td>8K context</td><td class="num">2.7 GB</td><td class="num">43 GB</td><td class="num">172 GB</td></tr>
     <tr><td>32K context</td><td class="num">10.7 GB</td><td class="num">172 GB</td><td class="num">687 GB</td></tr>
     </table></div>
+    <p>The "context" in the table is the <strong>context length</strong>: the total number of tokens the model sees at once. It counts not only the question you sent but the earlier conversation, attached documents and everything the model has written so far. It is also called the "context window", and every model has a maximum: 128K (131,072) tokens for Llama 3.1. Beyond that, the beginning has to be cut or summarized, and the model does not remember what was cut. Tokens are not characters, and the same content tends to take more tokens in Korean than in English.</p>
+    <div class="formula">Total KV cache = <b>KV per token</b> × <b>context length</b> × <b>concurrent requests</b><small>One 70B request that fills all 128K is 327,680 B × 131,072 ≈ 43GB (40GiB). That is 16 times 8K, and two such requests take 86GB for KV alone, on top of the weights.</small></div>
     <p>One 8K conversation is 2.7GB, but 64 people at once is 172GB. Even if the weights just barely fit, there is no service without room for the notepads. Put the other way: securing enough KV space is what concurrency is.</p>
     <figure class="figure">
       <svg viewBox="0 0 700 220" role="img" aria-label="70B BF16 KV cache size at 8K tokens by number of concurrent requests, compared with one 80GB card" font-family="Pretendard Variable, Pretendard, sans-serif">
@@ -216,7 +233,14 @@
     <li><strong>vLLM startup log</strong>: shows the memory taken by weights, the size reserved for KV cache (in tokens), and the maximum concurrency for the request length. Write it next to your calculation and you can work out your environment's overhead in reverse.</li>
     <li><strong><code>nvidia-smi</code></strong>: shows actual usage per process. vLLM reserves its budget up front, so looking almost full with no requests is normal.</li>
     </ul>
-    <div class="callout info"><span class="label">Units in this post</span><p>This post calculates in GB (a billion bytes) and approximates the GPU capacity (80GB) in the same GB. vLLM logs and <code>nvidia-smi</code> print GiB (1024³ bytes) or MiB, so the same value looks about 7% smaller. For example, the 140GB of BF16 70B weights is about 130GiB.</p></div>
+    <div class="callout info"><span class="label">Units in this post · GB and GiB</span><p>This post calculates in GB (a billion bytes) and approximates the GPU capacity (80GB) in the same GB. vLLM logs and <code>nvidia-smi</code> print GiB (1024³ bytes) or MiB, so the same value looks about 7% smaller. For example, the 140GB of BF16 70B weights is about 130GiB.</p>
+    <div class="table-wrap"><table>
+    <tr><th>Unit</th><th>Name</th><th>Base</th><th>Bytes</th></tr>
+    <tr><td>GB</td><td>gigabyte</td><td>Powers of 10, base 1000</td><td class="num">10⁹ = 1,000,000,000</td></tr>
+    <tr><td>GiB</td><td>gibibyte</td><td>Powers of 2, base 1024</td><td class="num">2³⁰ = 1,073,741,824</td></tr>
+    </table></div>
+    <p>1GiB is about 7.4% larger than 1GB. Computer memory is binary, so sizes fall on multiples of 1024, and the same "K" used to mean both 1000 and 1024, which caused confusion. So the 1024-based units got their own names, KiB, MiB, GiB and TiB, where the i comes from "bi" in binary. SSD makers label in base 1000 while Windows calculates in base 1024 but still prints "GB", which is why a 1TB disk shows up as about 931GB.</p>
+    <p>At the size of 327,680 B per token, 0.33MB versus 0.31MiB hardly matters, but at tens or hundreds of GB, 7% is several GB, so match your units when checking whether something fits on a GPU.</p></div>
 
     <h2>Quantization</h2>
     <p>A technique that represents weights (and, if needed, activations and KV) in fewer bits to cut memory and bandwidth. You choose based on three things: GPU generation, how much quality loss you can accept, and what the serving engine supports.</p>
@@ -343,6 +367,8 @@
     <tr><td>B (70B etc.)</td><td>Billion</td><td>70B = 70 billion parameters</td></tr>
     <tr><td>B (2B, 1B etc.)</td><td>Byte</td><td>When it appears in parentheses next to a precision, as in "BF16 (2B)" in the weights table, it means <strong>the size of one parameter</strong>. 1 byte = 8 bits. Easy to confuse with the B (billion) in model sizes</td></tr>
     <tr><td>Token</td><td>token</td><td>The unit a model cuts text into. Roughly one or two characters in Korean</td></tr>
+    <tr><td>Context length</td><td>context length / context window</td><td>The total tokens a model sees at once: question, earlier conversation, attached documents and the model's own answer</td></tr>
+    <tr><td>GB / GiB</td><td>gigabyte / gibibyte</td><td>10⁹ bytes / 2³⁰ bytes. GiB is about 7.4% larger. nvidia-smi and vLLM logs use GiB and MiB</td></tr>
     </table></div>
     <h3>Memory and quantization</h3>
     <div class="table-wrap"><table>

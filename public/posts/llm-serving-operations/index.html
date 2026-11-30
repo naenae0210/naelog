@@ -36,7 +36,7 @@
     <h1>사용자가 100명이 되면 무엇이 먼저 무너질까: 지표와 동시 요청</h1>
     <p class="lead">한 명이 쓸 때 빠른 것과 백 명이 쓸 때 버티는 것은 다릅니다. 3편은 지표를 읽는 법과 동시 요청 용량을 설계하는 법을 다룹니다.</p>
     <div class="post-meta">
-      <span>2026.11.23</span><span class="dot"></span><span>10분</span>
+      <span>2026.11.23</span><span class="dot"></span><span>13분</span>
       <span class="tag">LLM 서빙</span><span class="tag">vLLM</span><span class="tag">Latency</span><span class="tag">Throughput</span>
     </div>
 
@@ -51,7 +51,7 @@
     <p><strong>2편:</strong> 답은 한 글자(토큰)씩 만들어지고(decode), 글자 하나마다 가중치 전체를 읽어야 해서 메모리 속도가 병목입니다. 그래서 여러 요청을 <strong>한 버스에 태우는 배칭</strong>이 효율을 올리고, vLLM이 그 버스를 운영합니다.</p>
     <p>이번 편의 질문은 <strong>"실제로 사람들이 쓰기 시작하면 어디서 느려지고, 몇 명까지 버티는가?"</strong>입니다.</p>
     <ol>
-    <li><strong>성능 지표</strong>: GPU 사용률의 함정, 응답 시간(TTFT·TPOT·E2E), 처리량</li>
+    <li><strong>성능 지표</strong>: GPU 사용률의 함정, 응답 시간(TTFT·TPOT·E2E), 처리량, DCGM으로 보는 GPU 상태</li>
     <li><strong>동시 요청 처리</strong>: 사용자가 늘 때 무너지는 순서와 필요한 용량 계산</li>
     <li><strong>사례</strong>: 사용자가 10명에서 100명으로 늘면</li>
     </ol>
@@ -150,6 +150,29 @@
     vllm:num_preemptions_total{...} 12</code></pre>
     <p>TTFT와 TPOT은 히스토그램(<code>vllm:time_to_first_token_seconds</code>, <code>vllm:time_per_output_token_seconds</code>)으로 나오므로, Prometheus에서 <code>histogram_quantile(0.95, ...)</code>로 p95를 계산해 대시보드에 올립니다. 지표 이름도 버전에 따라 바뀌기도 해서(예: KV 사용률이 <code>kv_cache_usage_perc</code>로), 쓰는 버전의 <code>/metrics</code> 출력을 한 번 직접 보고 맞추는 게 안전합니다.</p>
 
+    <h3>GPU 쪽은 DCGM으로 본다</h3>
+    <p>vLLM 지표는 요청 쪽에서 본 모습입니다. GPU가 실제로 얼마나 일하는지, 하드웨어가 멀쩡한지는 NVIDIA의 <strong>DCGM(Data Center GPU Manager)</strong>으로 봅니다. <code>nvidia-smi</code>가 GPU 한 대의 지금 상태를 그 자리에서 확인하는 도구라면, DCGM은 수십~수천 대의 GPU를 계속 지켜보고 진단하기 위한 도구 모음입니다.</p>
+    <div class="table-wrap"><table>
+    <tr><th>알고 싶은 것</th><th>도구</th><th>예</th></tr>
+    <tr><td>지금 이 GPU에 무엇이 떠 있나</td><td><code>nvidia-smi</code></td><td>프로세스별 메모리, 드라이버 버전</td></tr>
+    <tr><td>GPU가 실제로 얼마나 바쁜가, 고장 징후는 없나</td><td>DCGM</td><td>SM Activity, DRAM Activity, 온도, ECC·XID 오류</td></tr>
+    <tr><td>사용자가 얼마나 기다리나</td><td>vLLM <code>/metrics</code></td><td>대기열, KV 사용률, TTFT·TPOT</td></tr>
+    </table></div>
+    <p>DCGM이 하는 일은 다섯 가지입니다.</p>
+    <ul>
+    <li><strong>모니터링</strong>: 사용률, 메모리, 온도, 전력, 클럭뿐 아니라 SM Activity, Tensor Core 활용도, NVLink·PCIe 대역폭 같은 프로파일링 수준 지표를 큰 오버헤드 없이 모읍니다. 위에서 본 "Util 100%의 함정"을 가려내는 지표가 여기서 나옵니다.</li>
+    <li><strong>헬스 체크</strong>: ECC 메모리 오류, XID 에러(드라이버가 보고하는 GPU 오류 코드), 온도·전력 이상, NVLink 오류를 감시하다가 알려 줍니다.</li>
+    <li><strong>진단</strong>: <code>dcgmi diag</code>가 메모리, PCIe·NVLink 대역폭, 연산 스트레스 테스트를 레벨별로 돌려 하드웨어 이상을 찾습니다. 장비를 새로 들였을 때의 번인 테스트나 장애 원인을 좁힐 때 씁니다.</li>
+    <li><strong>정책과 설정</strong>: GPU 여러 장을 그룹으로 묶어 전력 제한, 클럭, 컴퓨트 모드를 한꺼번에 적용하고, 조건이 되면 자동으로 동작하는 정책을 겁니다.</li>
+    <li><strong>작업별 통계</strong>: 작업(job) 단위로 GPU를 얼마나 썼는지 기록합니다.</li>
+    </ul>
+    <p>구성은 GPU 데이터를 모으는 데몬 <code>nv-hostengine</code>, 명령줄 도구 <code>dcgmi</code>, 그리고 C·Python·Go API입니다.</p>
+    <pre><code>dcgmi discovery -l          # GPU 목록
+    dcgmi diag -r 3             # 레벨 3 진단 (숫자가 클수록 오래, 깊게)
+    dcgmi dmon -e 203,252       # GPU 사용률, 사용 중인 메모리를 실시간으로
+    dcgmi dmon -e 1002,1005     # SM Activity, DRAM Activity (프로파일링 지표)</code></pre>
+    <p>실무에서는 직접 <code>dcgmi</code>를 치기보다 <strong>DCGM Exporter</strong>를 띄워 지표를 Prometheus 형식으로 내보내고 Grafana로 보는 조합을 가장 많이 씁니다. vLLM의 <code>/metrics</code>와 같은 Prometheus에 모으면 "대기열이 늘 때 GPU는 정말 꽉 찼나"를 한 대시보드에서 볼 수 있습니다. Kubernetes에서는 NVIDIA GPU Operator에 DCGM Exporter가 기본으로 들어 있어 노드·파드별 GPU 지표가 바로 나오고, Slurm 같은 HPC 스케줄러에서는 작업 전후로 헬스 체크를 돌리는 데 씁니다. 필드 번호와 진단 레벨 범위는 DCGM 버전마다 다를 수 있으니 <code>dcgmi dmon -l</code>, <code>dcgmi diag --help</code>로 확인합니다.</p>
+
     <h2>동시 요청 처리</h2>
     <p>사용자가 늘 때 무너지는 순서는 거의 항상 같습니다.</p>
     <ol>
@@ -188,7 +211,7 @@
     <p>그래서 운영에서는 <code>num_requests_waiting</code>, <code>gpu_cache_usage_perc</code>, <code>num_preemptions_total</code>, TTFT p95 네 개를 대시보드에 올려 두고, 대기열이 상시 0이 아니게 되는 시점을 증설 기준으로 잡습니다.</p>
 
     <h2 id="glossary">용어 사전 (약자 풀이)</h2>
-    <p>3편에 나오는 약자를 모았습니다. SM, DCGM 같은 GPU 용어는 <a href="../llm-serving-runtime/#glossary">2편</a>, KV cache 같은 기본 용어는 <a href="../llm-serving-memory/#glossary">1편</a> 용어 사전에 있습니다.</p>
+    <p>3편에 나오는 약자를 모았습니다. SM, NVLink 같은 GPU 용어는 <a href="../llm-serving-runtime/#glossary">2편</a>, KV cache 같은 기본 용어는 <a href="../llm-serving-memory/#glossary">1편</a> 용어 사전에 있습니다.</p>
     <h3>성능 지표</h3>
     <div class="table-wrap"><table>
     <tr><th>약자</th><th>풀네임</th><th>쉬운 뜻</th></tr>
@@ -200,6 +223,16 @@
     <tr><td>tok/s</td><td>tokens per second</td><td>초당 만들어 내는 토큰 수</td></tr>
     <tr><td>req/s</td><td>requests per second</td><td>초당 처리하는 요청 수</td></tr>
     <tr><td>RAG</td><td>Retrieval-Augmented Generation</td><td>문서를 검색해서 프롬프트에 붙여 답하게 하는 방식</td></tr>
+    </table></div>
+    <h3>GPU 모니터링</h3>
+    <div class="table-wrap"><table>
+    <tr><th>약자</th><th>풀네임</th><th>쉬운 뜻</th></tr>
+    <tr><td>DCGM</td><td>Data Center GPU Manager</td><td>GPU 여러 대를 모니터링·헬스 체크·진단하는 NVIDIA 도구 모음</td></tr>
+    <tr><td>dcgmi</td><td>DCGM command-line interface</td><td>DCGM 명령줄 도구</td></tr>
+    <tr><td>DCGM Exporter</td><td>DCGM Exporter</td><td>DCGM 지표를 Prometheus 형식으로 내보내는 프로그램</td></tr>
+    <tr><td>ECC</td><td>Error-Correcting Code</td><td>메모리 비트 오류를 찾아 고치는 기능. 오류가 늘면 고장 징후</td></tr>
+    <tr><td>XID</td><td>(NVIDIA 드라이버 오류 코드)</td><td>드라이버가 GPU 문제를 번호로 남기는 오류. 커널 로그(<code>dmesg</code>)에도 찍힘</td></tr>
+    <tr><td>Prometheus / Grafana</td><td>Prometheus / Grafana</td><td>지표를 모아 저장하는 시스템 / 그 지표를 그래프로 보는 대시보드</td></tr>
     </table></div>
 
     <p class="caption">메모리·속도 수치는 공개된 모델 구조와 GPU 사양으로 계산한 근사치입니다. 실제 값은 vLLM 버전, 커널, 입출력 길이에 따라 달라지므로 기동 로그와 벤치마크로 확인하세요.</p>

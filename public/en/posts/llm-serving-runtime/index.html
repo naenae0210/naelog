@@ -36,7 +36,7 @@
     <h1>Why answers come out one token at a time: CUDA, decode, vLLM</h1>
     <p class="lead">Once the model fits in memory, it is time to follow one request through the GPU until it becomes an answer.</p>
     <div class="post-meta">
-      <span>2026.11.23</span><span class="dot"></span><span>15 min</span>
+      <span>2026.11.23</span><span class="dot"></span><span>20 min</span>
       <span class="tag">LLM Serving</span><span class="tag">CUDA</span><span class="tag">vLLM</span>
     </div>
 
@@ -51,6 +51,7 @@
     <p>This part asks <strong>"how does the model on the desk actually run?"</strong></p>
     <ol>
     <li><strong>CUDA and drivers</strong>: the layers a program goes through to give the GPU work, and why version errors happen</li>
+    <li><strong>Server memory and GPU memory</strong>: why VRAM, not a big RAM, decides where the model fits</li>
     <li><strong>Loading and inference</strong>: prefill, which reads the question all at once, and decode, which writes one token at a time</li>
     <li><strong>vLLM</strong>: the serving engine that shares this machinery efficiently across many users</li>
     </ol>
@@ -151,6 +152,59 @@
     <tr><td>No GPU visible inside the container</td><td>④ driver ↔ container</td><td><code>--gpus all</code> missing, or nvidia-container-toolkit not installed. On k8s, check with <code>kubectl describe node</code> that the device plugin advertises the GPU</td></tr>
     <tr><td><code>CUDA out of memory</code></td><td>⑤ GPU memory</td><td>The desk is full. Start again from the memory math in part 1</td></tr>
     </table></div>
+
+    <h2>Server memory and GPU memory</h2>
+    <p>Even if the server spec says "126GB of memory", with a single RTX A5000 the room for a model is 24GB. A model lives in GPU memory (VRAM), not server memory (RAM), and the two are physically separate memories.</p>
+    <figure class="figure">
+      <svg viewBox="0 0 700 232" role="img" aria-label="How server RAM, the CPU, the GPU chip and VRAM connect, with bandwidth per link" font-family="Pretendard Variable, Pretendard, sans-serif">
+        <rect x="365" y="10" width="335" height="150" rx="12" fill="none" stroke="#e5e8eb" stroke-dasharray="5 4"/>
+        <text x="380" y="31" font-size="12" fill="#8b95a1">GPU card (A5000)</text>
+        <path d="M130 76 h60 M310 76 h70" stroke="#b0b8c1" stroke-width="2"/>
+        <path d="M510 76 h60" stroke="#3182f6" stroke-width="6"/>
+        <g fill="#fff" stroke="#e5e8eb">
+          <rect x="0" y="44" width="130" height="64" rx="10"/><rect x="190" y="44" width="120" height="64" rx="10"/><rect x="380" y="44" width="130" height="64" rx="10"/>
+        </g>
+        <rect x="570" y="44" width="130" height="64" rx="10" fill="#3182f6"/>
+        <g font-size="14" font-weight="700" text-anchor="middle" fill="#191f28">
+          <text x="65" y="71">Server RAM</text><text x="250" y="71">CPU</text><text x="445" y="71">GPU chip</text><text x="635" y="71" fill="#fff">VRAM</text>
+        </g>
+        <g font-size="12" text-anchor="middle" fill="#4e5968">
+          <text x="65" y="93">DDR4 · 126GB</text><text x="250" y="93">Tens of cores</text><text x="445" y="93">Thousands of cores</text><text x="635" y="93" fill="#fff">GDDR6 · 24GB</text>
+          <text x="160" y="130">Memory channels</text><text x="160" y="146">≈200GB/s</text>
+          <text x="345" y="130">PCIe</text><text x="345" y="146">≈32GB/s</text>
+          <text x="540" y="130">384-bit bus</text><text x="540" y="146" fill="#3182f6" font-weight="700">768GB/s</text>
+        </g>
+        <g font-size="12" fill="#4e5968">
+          <text x="0" y="196">Weights are copied once, disk → RAM → VRAM; during inference only the chip and VRAM talk.</text>
+          <text x="0" y="218">Even with 126GB of RAM free, the only memory the GPU computes on directly is the 24GB of VRAM.</text>
+        </g>
+      </svg>
+      <figcaption>An A5000 server as the example. Bandwidths are theoretical values from public specs, assuming 8-channel DDR4-3200 server RAM.</figcaption>
+    </figure>
+    <div class="table-wrap"><table>
+    <tr><th></th><th>RAM (system memory)</th><th>VRAM (GPU memory)</th></tr>
+    <tr><td>Used by</td><td>CPU</td><td>GPU</td></tr>
+    <tr><td>Location</td><td>DIMM slots on the motherboard</td><td>Soldered on the GPU card, around the GPU chip</td></tr>
+    <tr><td>Capacity</td><td>Tens to hundreds of GB, easy to add</td><td>24GB on the A5000, cannot be added</td></tr>
+    <tr><td>Bandwidth</td><td>About 50 to 100GB/s on a PC, about 200 to 460GB/s on servers depending on channels (DDR4/5)</td><td>768GB/s GDDR6 on the A5000, about 3.35TB/s HBM on the H100</td></tr>
+    <tr><td>Types</td><td>DDR4, DDR5</td><td>GDDR6, GDDR6X, HBM</td></tr>
+    <tr><td>Price per GB</td><td>Cheap</td><td>Expensive</td></tr>
+    <tr><td>Used for</td><td>OS, programs, data loading, preprocessing</td><td>Weights, activations, KV cache</td></tr>
+    </table></div>
+    <h3>Same storage, different wiring</h3>
+    <p>Both RAM and VRAM store bits in <strong>DRAM cells</strong>. One cell is one transistor plus one capacitor: a charged capacitor is 1, an empty one is 0. The charge slowly leaks, so it has to be refilled (refreshed) every few tens of milliseconds, which is why it is called "Dynamic" RAM. The difference is in how the cells are connected to the outside.</p>
+    <div class="formula">Bandwidth = <b>bus width</b> × <b>transfer rate</b> ÷ 8<small>Dual-channel DDR5 PC: 128bit × 6,400MT/s ÷ 8 ≈ 100GB/s · 8-channel DDR4-3200 server: 512bit × 3,200MT/s ÷ 8 ≈ 200GB/s · A5000: 384bit × 16Gbps ÷ 8 = 768GB/s</small></div>
+    <ul>
+    <li><strong>Bus width</strong>: the A5000 puts 12 GDDR6 chips with a 32-bit path each (2GB per chip) side by side to make 384 bits. 12 × 2GB = 24GB.</li>
+    <li><strong>Physical placement</strong>: RAM sits far from the CPU, through slots and connectors, which limits how fast the signal can go. VRAM is soldered right next to the GPU chip with short, clean traces, so it can run much faster. The trade-off is no slots, so no upgrades.</li>
+    <li><strong>Design goal</strong>: a CPU has a few dozen complex cores that want "ask once, get an answer fast" (low latency). A GPU has thousands of simple cores that want "a lot at once, even with some delay" (high bandwidth).</li>
+    <li><strong>HBM</strong>: data center GPUs like the A100 and H100 stack DRAM dies vertically and connect them through a silicon interposer next to the GPU. Each stack is 1024 bits wide, reaching TB/s, but it is hard to make and expensive.</li>
+    </ul>
+    <h3>What a large RAM is good for</h3>
+    <p>RAM is used as the staging step when weights are read from disk and handed to VRAM, and for preprocessing. When VRAM runs short you can also keep some layers in RAM with <strong>CPU offloading</strong>. There are two ways. If the CPU computes the layers that did not fit directly from RAM, as llama.cpp does, that part is bound by RAM bandwidth and CPU speed; if those weights are moved to the GPU over PCIe (about 16 to 32GB/s) every time they are used, as with Hugging Face <code>device_map="auto"</code>, it is bound by PCIe. Either way it is much slower than VRAM. On the training side, DeepSpeed ZeRO-Offload moves optimizer state to RAM. With 126GB of RAM you can "run" a big model, but not at a speed you could serve.</p>
+    <p>In numbers: decode, which we will see below, reads all the weights for every token, so a 14GB model (7B FP16) read at the A5000's 768GB/s has a theoretical ceiling of <code>768 ÷ 14 ≈ 55 tok/s</code>. If the same weights have to cross 32GB/s PCIe every time, it is <code>32 ÷ 14 ≈ 2.3 tok/s</code>, about 1/24. Even if the CPU computes directly from RAM, the ceiling at 200GB/s server RAM is about 14 tok/s (all calculated).</p>
+    <p>The realistic range for one 24GB card runs from FP16 7B (about 14GB, leaving about 8GB for KV) and INT4 13B (about 7GB) up to INT4 30B-class models (about 17GB). FP16 13B is 26GB of weights alone and does not fit. Training or fine-tuning also loads gradients and optimizer state on top of the weights, so it needs far more; at this size LoRA and QLoRA are the usual choice.</p>
+    <div class="callout info"><span class="label">The exception · unified memory</span><p>When the CPU and GPU share memory, as on Apple Silicon or laptop integrated GPUs, the RAM size is the memory the GPU can use. That does not apply to discrete-GPU servers like an A5000 box.</p></div>
 
     <h2>What the inside of a GPU looks like</h2>
     <p>Earlier we called the GPU "a factory with thousands of workers". To understand why inference runs at the speed it does, you need to know where this factory computes and where it keeps its materials. Take the H100 SXM as the example.</p>
@@ -300,7 +354,7 @@
 
     <h3>How tensor parallel splits a model</h3>
     <p>70B BF16 (140GB) does not fit on one GPU, so it has to be split across several. Tensor parallel cuts each layer's large matrices vertically or horizontally and gives each GPU one slice. With 2 GPUs, for example, each computes half of the matrix multiply at the same time, and their partial results are added together. That combining step (all-reduce) is handled by NCCL and happens twice per layer, after attention and after the feed-forward block. With 80 layers that is 160 times per token.</p>
-    <p>So the path between GPUs matters. NVLink between H100s moves hundreds of GB per second, while cards connected only over PCIe are close to ten times slower, and communication eats into compute time. That is why "two H100s" can perform very differently under TP depending on whether they have NVLink. If the model fits on one card, it is better not to split it, which leads to part 3's "TP versus replicas".</p>
+    <p>So the path between GPUs matters. NVLink between H100s moves hundreds of GB per second, while cards connected only over PCIe are close to ten times slower, and communication eats into compute time. That is why "two H100s" can perform very differently under TP depending on whether they have NVLink. If the model fits on one card, it is better not to split it, which leads to part 3's "TP versus replicas". Why answer quality can depend on the TP value, and how to diagnose it, is covered in a separate post, <a href="../llm-inference-environment/">Why answers change when only the GPU count changes</a>.</p>
 
     <h3>How the settings connect to the memory math</h3>
     <pre><code># 70B on two H100s, FP8 weights + FP8 KV
@@ -338,6 +392,17 @@
     <tr><td>SM</td><td>Streaming Multiprocessor</td><td>A compute block inside the GPU. A "team of workers"</td></tr>
     <tr><td>TP</td><td>Tensor Parallel</td><td>Splitting one model across several GPUs</td></tr>
     <tr><td>NVLink / PCIe</td><td>NVIDIA Link / PCI Express</td><td>Links between GPUs, and between the GPU and the computer. NVLink is much faster</td></tr>
+    </table></div>
+    <h3>Memory</h3>
+    <div class="table-wrap"><table>
+    <tr><th>Term</th><th>Full name</th><th>Plain meaning</th></tr>
+    <tr><td>RAM</td><td>Random Access Memory</td><td>Server memory used by the CPU. Large and cheap, but the GPU cannot compute on it directly</td></tr>
+    <tr><td>DRAM</td><td>Dynamic RAM</td><td>A cell of one transistor and one capacitor. Needs periodic refreshing, hence Dynamic. Both RAM and VRAM work this way</td></tr>
+    <tr><td>DDR / GDDR</td><td>Double Data Rate / Graphics DDR</td><td>The server RAM standard / the VRAM standard for GPUs. GDDR is wider and faster</td></tr>
+    <tr><td>DIMM</td><td>Dual In-line Memory Module</td><td>The RAM stick that goes into a motherboard slot</td></tr>
+    <tr><td>MT/s</td><td>Mega Transfers per second</td><td>Millions of data transfers per second. Multiply by bus width to get bandwidth</td></tr>
+    <tr><td>Offloading</td><td>CPU offloading</td><td>Keeping layers that do not fit in VRAM in RAM and fetching them when needed. Slow because of PCIe</td></tr>
+    <tr><td>Unified memory</td><td>unified memory</td><td>CPU and GPU share the same memory, as on Apple Silicon</td></tr>
     </table></div>
 
     <p class="caption">Memory and speed figures are approximations calculated from published model architectures and GPU specs. Real values vary with the vLLM version, kernels and input/output length, so confirm them with startup logs and benchmarks.</p>

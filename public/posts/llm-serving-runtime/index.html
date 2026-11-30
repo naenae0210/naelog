@@ -36,7 +36,7 @@
     <h1>답은 왜 한 글자씩 나올까: CUDA, decode, vLLM</h1>
     <p class="lead">모델이 메모리에 들어갔다면, 이제 요청 하나가 GPU 안에서 어떤 길을 지나 답이 되는지 볼 차례입니다.</p>
     <div class="post-meta">
-      <span>2026.11.23</span><span class="dot"></span><span>15분</span>
+      <span>2026.11.23</span><span class="dot"></span><span>20분</span>
       <span class="tag">LLM 서빙</span><span class="tag">CUDA</span><span class="tag">vLLM</span>
     </div>
 
@@ -51,6 +51,7 @@
     <p>이번 편의 질문은 <strong>"책상에 올린 모델이 실제로 어떻게 돌아가는가?"</strong>입니다.</p>
     <ol>
     <li><strong>CUDA와 드라이버</strong>: 프로그램이 GPU에게 일을 시키는 계층 구조와, 버전 오류가 나는 이유</li>
+    <li><strong>서버 메모리와 GPU 메모리</strong>: RAM이 커도 모델 자리는 VRAM이 정하는 이유</li>
     <li><strong>로딩과 추론 구조</strong>: 질문을 한 번에 읽는 prefill과 한 글자씩 쓰는 decode</li>
     <li><strong>vLLM</strong>: 이 구조를 여러 사용자에게 효율적으로 나눠 주는 서빙 엔진</li>
     </ol>
@@ -151,6 +152,59 @@
     <tr><td>컨테이너 안에서 GPU가 안 보임</td><td>④ 드라이버 ↔ 컨테이너</td><td><code>--gpus all</code> 누락, 또는 nvidia-container-toolkit 미설치. k8s는 device plugin이 GPU를 광고하는지 <code>kubectl describe node</code>로 확인</td></tr>
     <tr><td><code>CUDA out of memory</code></td><td>⑤ GPU 메모리</td><td>책상이 꽉 참. 1편의 메모리 계산부터 다시</td></tr>
     </table></div>
+
+    <h2>서버 메모리와 GPU 메모리</h2>
+    <p>서버 사양에 "메모리 126GB"라고 적혀 있어도, GPU가 RTX A5000 한 장이면 모델을 올릴 수 있는 자리는 24GB입니다. 모델이 차지하는 곳은 서버 메모리(RAM)가 아니라 GPU 메모리(VRAM)이고, 둘은 물리적으로 떨어진 별개의 메모리이기 때문입니다.</p>
+    <figure class="figure">
+      <svg viewBox="0 0 700 232" role="img" aria-label="서버 RAM, CPU, GPU 칩, VRAM의 연결 구조와 구간별 대역폭" font-family="Pretendard Variable, Pretendard, sans-serif">
+        <rect x="365" y="10" width="335" height="150" rx="12" fill="none" stroke="#e5e8eb" stroke-dasharray="5 4"/>
+        <text x="380" y="31" font-size="12" fill="#8b95a1">GPU 카드 (A5000)</text>
+        <path d="M130 76 h60 M310 76 h70" stroke="#b0b8c1" stroke-width="2"/>
+        <path d="M510 76 h60" stroke="#3182f6" stroke-width="6"/>
+        <g fill="#fff" stroke="#e5e8eb">
+          <rect x="0" y="44" width="130" height="64" rx="10"/><rect x="190" y="44" width="120" height="64" rx="10"/><rect x="380" y="44" width="130" height="64" rx="10"/>
+        </g>
+        <rect x="570" y="44" width="130" height="64" rx="10" fill="#3182f6"/>
+        <g font-size="14" font-weight="700" text-anchor="middle" fill="#191f28">
+          <text x="65" y="71">서버 RAM</text><text x="250" y="71">CPU</text><text x="445" y="71">GPU 칩</text><text x="635" y="71" fill="#fff">VRAM</text>
+        </g>
+        <g font-size="12" text-anchor="middle" fill="#4e5968">
+          <text x="65" y="93">DDR4 · 126GB</text><text x="250" y="93">코어 수십 개</text><text x="445" y="93">코어 수천 개</text><text x="635" y="93" fill="#fff">GDDR6 · 24GB</text>
+          <text x="160" y="130">메모리 채널</text><text x="160" y="146">≈200GB/s</text>
+          <text x="345" y="130">PCIe</text><text x="345" y="146">≈32GB/s</text>
+          <text x="540" y="130">384bit 버스</text><text x="540" y="146" fill="#3182f6" font-weight="700">768GB/s</text>
+        </g>
+        <g font-size="12" fill="#4e5968">
+          <text x="0" y="196">가중치는 디스크 → RAM → VRAM으로 한 번 복사되고, 추론 중에는 칩과 VRAM 사이만 오갑니다.</text>
+          <text x="0" y="218">RAM이 126GB 남아 있어도 GPU가 계산에 직접 쓰는 메모리는 VRAM 24GB뿐입니다.</text>
+        </g>
+      </svg>
+      <figcaption>A5000 서버 예시. 대역폭은 공개 사양으로 계산한 이론값이고, 서버 RAM은 DDR4-3200 8채널로 가정했습니다.</figcaption>
+    </figure>
+    <div class="table-wrap"><table>
+    <tr><th></th><th>RAM (시스템 메모리)</th><th>VRAM (GPU 메모리)</th></tr>
+    <tr><td>쓰는 쪽</td><td>CPU</td><td>GPU</td></tr>
+    <tr><td>위치</td><td>메인보드 DIMM 슬롯</td><td>GPU 카드 위, GPU 칩 둘레에 납땜</td></tr>
+    <tr><td>용량</td><td>수십~수백 GB, 증설 쉬움</td><td>A5000은 24GB, 증설 불가</td></tr>
+    <tr><td>대역폭</td><td>PC 약 50~100GB/s, 서버는 채널 수에 따라 약 200~460GB/s (DDR4/5)</td><td>A5000 GDDR6 768GB/s, H100 HBM 약 3.35TB/s</td></tr>
+    <tr><td>종류</td><td>DDR4, DDR5</td><td>GDDR6, GDDR6X, HBM</td></tr>
+    <tr><td>GB당 가격</td><td>저렴</td><td>비쌈</td></tr>
+    <tr><td>용도</td><td>OS, 프로그램, 데이터 로딩, 전처리</td><td>가중치, 활성값, KV cache</td></tr>
+    </table></div>
+    <h3>저장 방식은 같고, 연결 방식이 다르다</h3>
+    <p>RAM과 VRAM 모두 저장 소자는 <strong>DRAM 셀</strong>입니다. 셀 하나는 트랜지스터 1개와 커패시터 1개로, 커패시터에 전하가 차 있으면 1, 비어 있으면 0입니다. 전하가 조금씩 새기 때문에 수십 ms마다 다시 채워 줘야(리프레시) 해서 "Dynamic" RAM이라고 부릅니다. 차이는 셀을 바깥과 어떻게 잇느냐에서 납니다.</p>
+    <div class="formula">대역폭 = <b>버스 폭</b> × <b>전송 속도</b> ÷ 8<small>DDR5 듀얼채널 PC: 128bit × 6,400MT/s ÷ 8 ≈ 100GB/s · DDR4-3200 8채널 서버: 512bit × 3,200MT/s ÷ 8 ≈ 200GB/s · A5000: 384bit × 16Gbps ÷ 8 = 768GB/s</small></div>
+    <ul>
+    <li><strong>버스 폭</strong>: A5000은 32bit 통로를 가진 GDDR6 칩 12개(칩당 2GB)를 나란히 붙여 384bit를 만듭니다. 12 × 2GB = 24GB입니다.</li>
+    <li><strong>물리적 배치</strong>: RAM은 슬롯과 커넥터를 지나 CPU에서 멀리 있어서 신호를 빠르게 올리는 데 한계가 있습니다. VRAM은 GPU 칩 바로 옆에 납땜되어 배선이 짧고 깨끗하므로 훨씬 높은 속도로 돌릴 수 있습니다. 대신 슬롯이 없어 늘릴 수 없습니다.</li>
+    <li><strong>설계 목표</strong>: CPU는 복잡한 코어 몇십 개가 "한 번 묻고 빨리 답받기"(저지연)를 원하고, GPU는 단순한 코어 수천 개가 "지연이 좀 있어도 한꺼번에 많이"(고대역폭)를 원합니다.</li>
+    <li><strong>HBM</strong>: A100, H100 같은 데이터센터 GPU는 DRAM 칩을 수직으로 쌓고 GPU 옆 실리콘 인터포저로 잇습니다. 스택 하나가 1024bit 폭이라 TB/s급이 나오지만, 만들기 어렵고 비쌉니다.</li>
+    </ul>
+    <h3>RAM이 크면 무엇에 도움이 되나</h3>
+    <p>RAM은 가중치를 디스크에서 읽어 VRAM으로 넘기는 중간 단계와 전처리에 쓰입니다. VRAM이 모자라면 일부 레이어를 RAM에 두는 <strong>CPU 오프로딩</strong>도 가능합니다. 방식은 두 가지입니다. llama.cpp처럼 GPU에 못 올린 레이어를 CPU가 RAM에서 직접 계산하면 그 구간은 RAM 대역폭과 CPU 속도에 묶이고, Hugging Face <code>device_map="auto"</code>처럼 그 레이어를 쓸 때마다 가중치를 PCIe(약 16~32GB/s)로 GPU에 옮기면 PCIe에 묶입니다. 어느 쪽이든 VRAM보다 크게 느립니다. 학습 쪽에는 옵티마이저 상태를 RAM으로 넘기는 DeepSpeed ZeRO-Offload가 있습니다. 126GB RAM이면 큰 모델을 "돌릴 수는" 있어도 서비스할 속도는 기대하기 어렵습니다.</p>
+    <p>숫자로 보면 이렇습니다. 아래에서 볼 decode는 토큰 하나마다 가중치 전체를 읽으므로, 14GB짜리 모델(7B FP16)을 A5000의 768GB/s로 읽으면 이론 상한이 <code>768 ÷ 14 ≈ 55 tok/s</code>입니다. 같은 가중치를 매번 PCIe 32GB/s로 옮겨야 하면 <code>32 ÷ 14 ≈ 2.3 tok/s</code>, 약 1/24로 떨어집니다. CPU가 RAM에서 직접 계산하더라도 서버 RAM 200GB/s 기준 상한이 약 14 tok/s입니다(모두 계산값).</p>
+    <p>24GB 한 장의 현실적인 범위는 FP16 7B(약 14GB, KV 자리 약 8GB), INT4 13B(약 7GB)부터 INT4 30B급(약 17GB)까지입니다. FP16 13B는 가중치만 26GB라 들어가지 않습니다. 학습이나 파인튜닝은 가중치 외에 그래디언트와 옵티마이저 상태까지 올라가서 훨씬 많이 들기 때문에, 이 크기에서는 LoRA·QLoRA를 주로 씁니다.</p>
+    <div class="callout info"><span class="label">예외 · 통합 메모리</span><p>Apple Silicon이나 노트북 내장 GPU처럼 CPU와 GPU가 메모리를 같이 쓰는 구조에서는 RAM 용량이 곧 GPU가 쓸 수 있는 메모리입니다. A5000 같은 외장 GPU 서버는 해당하지 않습니다.</p></div>
 
     <h2>GPU 안은 어떻게 생겼나</h2>
     <p>앞에서 GPU를 "일꾼 수천 명이 있는 공장"이라고 했습니다. 추론이 왜 그런 속도로 도는지 이해하려면 이 공장 안에서 계산하는 곳과 재료를 보관하는 곳이 어떻게 생겼는지 알아야 합니다. H100 SXM을 예로 보겠습니다.</p>
@@ -300,7 +354,7 @@
 
     <h3>Tensor parallel은 모델을 어떻게 나누나</h3>
     <p>70B BF16(140GB)은 GPU 한 장에 들어가지 않으니 여러 장에 나눠 올려야 합니다. tensor parallel은 각 레이어의 큰 행렬을 세로나 가로로 잘라 GPU마다 한 조각씩 들게 합니다. 예를 들어 2장이면 행렬 곱을 반씩 나눠 동시에 계산하고, 각자 만든 부분 결과를 더해 하나로 합칩니다. 이 합치는 통신(all-reduce)을 NCCL이 맡고, 레이어마다 attention 뒤와 feed-forward 뒤 두 번씩 일어납니다. 80개 층이면 토큰 하나에 160번입니다.</p>
-    <p>그래서 GPU 사이 통로가 중요합니다. H100끼리 잇는 NVLink는 초당 수백 GB를 주고받지만, PCIe로만 연결된 카드는 그보다 열 배 가까이 느려서 통신 시간이 계산 시간을 잡아먹습니다. 같은 "H100 2장"이라도 NVLink 유무에 따라 TP 성능이 크게 달라지는 이유입니다. 모델이 한 장에 들어간다면 굳이 나누지 않는 게 낫고, 이 이야기는 3편의 "TP와 복제본"으로 이어집니다.</p>
+    <p>그래서 GPU 사이 통로가 중요합니다. H100끼리 잇는 NVLink는 초당 수백 GB를 주고받지만, PCIe로만 연결된 카드는 그보다 열 배 가까이 느려서 통신 시간이 계산 시간을 잡아먹습니다. 같은 "H100 2장"이라도 NVLink 유무에 따라 TP 성능이 크게 달라지는 이유입니다. 모델이 한 장에 들어간다면 굳이 나누지 않는 게 낫고, 이 이야기는 3편의 "TP와 복제본"으로 이어집니다. TP 값에 따라 답의 품질이 달라질 수 있는 이유와 진단 방법은 별도 글 <a href="../llm-inference-environment/">GPU 장수만 바꿨는데 왜 답이 달라질까</a>에서 다룹니다.</p>
 
     <h3>설정이 메모리 계산과 어떻게 연결되나</h3>
     <pre><code># 70B를 H100 2장에, FP8 가중치 + FP8 KV
@@ -338,6 +392,17 @@
     <tr><td>SM</td><td>Streaming Multiprocessor</td><td>GPU 안의 계산 블록. "일꾼 팀"</td></tr>
     <tr><td>TP</td><td>Tensor Parallel</td><td>모델 하나를 여러 GPU에 쪼개 올리는 방식</td></tr>
     <tr><td>NVLink / PCIe</td><td>NVIDIA Link / PCI Express</td><td>GPU끼리, GPU와 컴퓨터를 잇는 통로. NVLink가 훨씬 빠름</td></tr>
+    </table></div>
+    <h3>메모리</h3>
+    <div class="table-wrap"><table>
+    <tr><th>약자</th><th>풀네임</th><th>쉬운 뜻</th></tr>
+    <tr><td>RAM</td><td>Random Access Memory</td><td>CPU가 쓰는 서버 메모리. 크고 싸지만 GPU 계산에는 직접 못 씀</td></tr>
+    <tr><td>DRAM</td><td>Dynamic RAM</td><td>트랜지스터 1개 + 커패시터 1개짜리 셀. 주기적으로 다시 채워야 해서 Dynamic. RAM과 VRAM 모두 이 방식</td></tr>
+    <tr><td>DDR / GDDR</td><td>Double Data Rate / Graphics DDR</td><td>서버 RAM 규격 / GPU용 VRAM 규격. GDDR이 더 넓고 빠름</td></tr>
+    <tr><td>DIMM</td><td>Dual In-line Memory Module</td><td>메인보드 슬롯에 꽂는 RAM 막대</td></tr>
+    <tr><td>MT/s</td><td>Mega Transfers per second</td><td>초당 데이터 전송 횟수(백만 단위). 버스 폭과 곱하면 대역폭</td></tr>
+    <tr><td>오프로딩</td><td>CPU offloading</td><td>VRAM에 안 들어가는 레이어를 RAM에 두고 필요할 때 가져오는 방법. PCIe 때문에 느림</td></tr>
+    <tr><td>통합 메모리</td><td>unified memory</td><td>CPU와 GPU가 같은 메모리를 쓰는 구조. Apple Silicon 등</td></tr>
     </table></div>
 
     <p class="caption">메모리·속도 수치는 공개된 모델 구조와 GPU 사양으로 계산한 근사치입니다. 실제 값은 vLLM 버전, 커널, 입출력 길이에 따라 달라지므로 기동 로그와 벤치마크로 확인하세요.</p>

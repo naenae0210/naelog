@@ -36,7 +36,7 @@
     <h1>What breaks first at 100 users: metrics and concurrent requests</h1>
     <p class="lead">Being fast for one user is different from holding up for a hundred. Part 3 covers reading the metrics and designing for concurrent requests.</p>
     <div class="post-meta">
-      <span>2026.11.23</span><span class="dot"></span><span>10 min</span>
+      <span>2026.11.23</span><span class="dot"></span><span>13 min</span>
       <span class="tag">LLM Serving</span><span class="tag">vLLM</span><span class="tag">Latency</span><span class="tag">Throughput</span>
     </div>
 
@@ -51,7 +51,7 @@
     <p><strong>Part 2:</strong> answers are produced one character (token) at a time (decode), and every token means reading all the weights, so memory speed is the bottleneck. That is why <strong>batching, putting many requests on one bus</strong>, raises efficiency, and vLLM runs that bus.</p>
     <p>This part asks <strong>"once people actually start using it, where does it slow down, and how many can it handle?"</strong></p>
     <ol>
-    <li><strong>Performance metrics</strong>: the GPU utilization trap, response time (TTFT, TPOT, E2E), throughput</li>
+    <li><strong>Performance metrics</strong>: the GPU utilization trap, response time (TTFT, TPOT, E2E), throughput, GPU health through DCGM</li>
     <li><strong>Handling concurrent requests</strong>: the order things break as users grow, and how to size capacity</li>
     <li><strong>A case</strong>: going from 10 users to 100</li>
     </ol>
@@ -149,6 +149,29 @@
     vllm:gpu_cache_usage_perc{...} 0.83
     vllm:num_preemptions_total{...} 12</code></pre>
     <p>TTFT and TPOT come as histograms (<code>vllm:time_to_first_token_seconds</code>, <code>vllm:time_per_output_token_seconds</code>), so compute p95 in Prometheus with <code>histogram_quantile(0.95, ...)</code> and put it on the dashboard. Metric names also change between versions (KV usage becoming <code>kv_cache_usage_perc</code>, for example), so it is safest to look at your version's <code>/metrics</code> output once and match it.</p>
+
+    <h3>Watch the GPU side with DCGM</h3>
+    <p>vLLM metrics show the picture from the request side. How hard the GPU is really working, and whether the hardware is healthy, you see with NVIDIA's <strong>DCGM (Data Center GPU Manager)</strong>. If <code>nvidia-smi</code> is for checking one GPU's current state on the spot, DCGM is a toolkit for watching and diagnosing tens to thousands of GPUs continuously.</p>
+    <div class="table-wrap"><table>
+    <tr><th>What you want to know</th><th>Tool</th><th>Examples</th></tr>
+    <tr><td>What is running on this GPU right now</td><td><code>nvidia-smi</code></td><td>Memory per process, driver version</td></tr>
+    <tr><td>How busy the GPU really is, any signs of failure</td><td>DCGM</td><td>SM Activity, DRAM Activity, temperature, ECC and XID errors</td></tr>
+    <tr><td>How long users are waiting</td><td>vLLM <code>/metrics</code></td><td>Queue, KV usage, TTFT and TPOT</td></tr>
+    </table></div>
+    <p>DCGM does five things.</p>
+    <ul>
+    <li><strong>Monitoring</strong>: beyond utilization, memory, temperature, power and clocks, it collects profiling-level metrics such as SM Activity, Tensor Core utilization and NVLink/PCIe bandwidth without much overhead. The metrics that expose the "Util 100%" trap above come from here.</li>
+    <li><strong>Health checks</strong>: it watches for ECC memory errors, XID errors (GPU error codes reported by the driver), temperature and power anomalies and NVLink errors, and raises them.</li>
+    <li><strong>Diagnostics</strong>: <code>dcgmi diag</code> runs memory, PCIe/NVLink bandwidth and compute stress tests by level to find hardware faults. Used for burn-in when new machines arrive and to narrow down the cause of an incident.</li>
+    <li><strong>Policy and configuration</strong>: group several GPUs and apply power limits, clocks and compute mode at once, or set policies that act automatically when a condition is met.</li>
+    <li><strong>Per-job statistics</strong>: records how much GPU each job used.</li>
+    </ul>
+    <p>It consists of a daemon that collects GPU data, <code>nv-hostengine</code>, the command-line tool <code>dcgmi</code>, and C, Python and Go APIs.</p>
+    <pre><code>dcgmi discovery -l          # list GPUs
+    dcgmi diag -r 3             # level 3 diagnostics (higher = longer, deeper)
+    dcgmi dmon -e 203,252       # GPU utilization and used memory, live
+    dcgmi dmon -e 1002,1005     # SM Activity, DRAM Activity (profiling metrics)</code></pre>
+    <p>In practice, rather than typing <code>dcgmi</code>, the most common setup is to run <strong>DCGM Exporter</strong>, export the metrics in Prometheus format and view them in Grafana. Collect them in the same Prometheus as vLLM's <code>/metrics</code> and one dashboard answers "when the queue grows, is the GPU really full?". On Kubernetes, the NVIDIA GPU Operator ships DCGM Exporter by default so per-node and per-pod GPU metrics come out of the box, and HPC schedulers like Slurm use it to run health checks before and after jobs. Field IDs and the range of diagnostic levels can differ between DCGM versions, so check with <code>dcgmi dmon -l</code> and <code>dcgmi diag --help</code>.</p>
     <h2>Handling concurrent requests</h2>
     <p>As users grow, things break in almost the same order every time.</p>
     <ol>
@@ -186,7 +209,7 @@
     <p>So in operations you put four numbers on the dashboard, <code>num_requests_waiting</code>, <code>gpu_cache_usage_perc</code>, <code>num_preemptions_total</code> and TTFT p95, and use "the queue is no longer zero most of the time" as the trigger to scale up.</p>
 
     <h2 id="glossary">Glossary</h2>
-    <p>Abbreviations used in part 3. GPU terms like SM and DCGM are in the <a href="../llm-serving-runtime/#glossary">part 2</a> glossary, basics like KV cache in the <a href="../llm-serving-memory/#glossary">part 1</a> glossary.</p>
+    <p>Abbreviations used in part 3. GPU terms like SM and NVLink are in the <a href="../llm-serving-runtime/#glossary">part 2</a> glossary, basics like KV cache in the <a href="../llm-serving-memory/#glossary">part 1</a> glossary.</p>
     <h3>Performance metrics</h3>
     <div class="table-wrap"><table>
     <tr><th>Term</th><th>Full name</th><th>Plain meaning</th></tr>
@@ -198,6 +221,16 @@
     <tr><td>tok/s</td><td>tokens per second</td><td>Tokens produced per second</td></tr>
     <tr><td>req/s</td><td>requests per second</td><td>Requests handled per second</td></tr>
     <tr><td>RAG</td><td>Retrieval-Augmented Generation</td><td>Searching documents and attaching them to the prompt to answer</td></tr>
+    </table></div>
+    <h3>GPU monitoring</h3>
+    <div class="table-wrap"><table>
+    <tr><th>Term</th><th>Full name</th><th>Plain meaning</th></tr>
+    <tr><td>DCGM</td><td>Data Center GPU Manager</td><td>NVIDIA's toolkit for monitoring, health-checking and diagnosing many GPUs</td></tr>
+    <tr><td>dcgmi</td><td>DCGM command-line interface</td><td>The DCGM command-line tool</td></tr>
+    <tr><td>DCGM Exporter</td><td>DCGM Exporter</td><td>A program that exports DCGM metrics in Prometheus format</td></tr>
+    <tr><td>ECC</td><td>Error-Correcting Code</td><td>Finds and fixes memory bit errors. A rising count is a sign of failure</td></tr>
+    <tr><td>XID</td><td>(NVIDIA driver error code)</td><td>Numbered errors the driver logs for GPU problems. Also shows up in the kernel log (<code>dmesg</code>)</td></tr>
+    <tr><td>Prometheus / Grafana</td><td>Prometheus / Grafana</td><td>A system that collects and stores metrics / a dashboard that graphs them</td></tr>
     </table></div>
 
     <p class="caption">Memory and speed figures are approximations calculated from published model architectures and GPU specs. Real values vary with the vLLM version, kernels and input/output length, so confirm them with startup logs and benchmarks.</p>
