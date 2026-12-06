@@ -1,0 +1,444 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SPARQL, OWL, SHACL: 그래프를 묻고, 추론하고, 검증하기 · naelog</title>
+  <meta name="description" content="문제 세 개를 심어 둔 데이터 카탈로그 그래프를 SPARQL로 조회하고, RDFS/OWL로 적지 않은 사실을 추론하고, SHACL로 검증합니다. 추론과 검증이 왜 정반대로 움직이는지 직접 확인합니다." />
+  <!-- 홈 목록에 쓰이는 정보 -->
+  <meta name="post:log" content="dev" />
+  <meta name="post:date" content="2026-12-06" />
+  <meta name="post:series" content="RDF" />
+  <meta name="post:part" content="2" />
+  <meta name="post:category" content="Data" />
+  <meta name="post:tags" content="SPARQL, OWL, SHACL, 온톨로지, 지식 그래프" />
+  <link rel="stylesheet" href="../../assets/naedevlog.css" />
+  <link rel="alternate" hreflang="en" href="../../en/posts/rdf-sparql-owl-shacl/" />
+  <script src="../../assets/site.js"></script>
+  <style>
+    /* 설명이 긴 표는 칸 안에서 줄바꿈한다 */
+    .table-wrap td:not(.num) { white-space: normal; min-width: 7em; }
+    .table-wrap th { white-space: nowrap; }
+    /* 셀프 체크: 답은 접어 둔다 */
+    details.qa { border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px; margin: 0 0 12px; }
+    details.qa summary { cursor: pointer; font-weight: 600; color: var(--text); }
+    details.qa[open] summary { margin-bottom: 10px; }
+    details.qa p { margin: 0; color: var(--sub); }
+  </style>
+</head>
+<body>
+  <header class="site-header"><div class="inner">
+    <a class="logo" href="../../">naelog</a>
+    <nav class="nav">
+      <a href="../../dev/" aria-current="page">dev</a>
+      <a href="../../book/">book</a>
+      <a href="../../scrap/">scrap</a>
+    </nav>
+  </div></header>
+
+  <main class="wrap">
+    <div class="category">RDF · 2편</div>
+    <h1>SPARQL, OWL, SHACL: 그래프를 묻고, 추론하고, 검증하기</h1>
+    <p class="lead">그래프를 만들었다면 할 일은 세 가지입니다. 원하는 모양을 찾고, 적지 않은 사실을 끌어내고, 규칙에 맞는지 검사하기. 문제 세 개를 심어 둔 데이터 위에서 셋을 차례로 해 보고, 특히 추론과 검증이 왜 정반대로 움직이는지 봅니다.</p>
+    <div class="post-meta">
+      <span>2026.12.06</span><span class="dot"></span><span>18분</span>
+      <span class="tag">SPARQL</span><span class="tag">OWL</span><span class="tag">SHACL</span><span class="tag">온톨로지</span><span class="tag">지식 그래프</span>
+    </div>
+
+    <nav class="series" aria-label="RDF 시리즈">
+      <div class="series-label">RDF 학습 노트 · 3편</div>
+      <a href="../rdf-turtle/"><span>1편</span>데이터 모델과 직렬화<small>RDF와 Turtle: 데이터를 세 단어 문장으로</small></a>
+      <a href="../rdf-sparql-owl-shacl/" aria-current="page"><span>2편 · 지금 읽는 중</span>조회, 추론, 검증<small>SPARQL, RDFS/OWL, SHACL</small></a>
+      <a href="../rdf-knowledge-graph-llm/"><span>3편</span>지식 그래프와 LLM<small>RML, text-to-SPARQL, GraphRAG</small></a>
+    </nav>
+
+    <p><strong>1편:</strong> RDF는 (주어, 술어, 목적어) 트리플의 그래프이고, 대상과 술어에 전역 IRI를 붙여 출처가 다른 데이터를 합칩니다. Turtle은 그 그래프를 적는 문법 하나입니다.</p>
+    <p>여러 팀의 데이터셋 메타데이터를 그래프로 묶었다고 해 봅시다. 이제 "결제 데이터가 깨지면 어디까지 영향이 가나?", "제목 없는 데이터셋은 없나?" 같은 질문에 답해야 합니다.</p>
+
+    <div class="callout info"><span class="label">쉽게 말하면 · 찾기, 연역하기, 검수하기</span>
+      <ul>
+        <li><strong>SPARQL은 찾기</strong>입니다. "이런 모양으로 이어진 곳을 전부 찾아 줘"라고 묻는 질의 언어입니다.</li>
+        <li><strong>RDFS와 OWL은 연역하기</strong>입니다. "데이터셋은 자산이다"라는 규칙과 "orders는 데이터셋이다"라는 사실이 있으면, 적지 않은 "orders는 자산이다"를 끌어냅니다.</li>
+        <li><strong>SHACL은 검수하기</strong>입니다. "데이터셋에는 제목이 꼭 있어야 한다" 같은 체크리스트를 대 보고 어긴 곳을 보고서로 냅니다.</li>
+      </ul>
+      <p>헷갈리기 쉬운 지점은 둘째와 셋째입니다. RDFS/OWL은 겉보기에 DB 스키마 같아서 검수 도구로 오해하기 쉽지만, 규칙에 안 맞는 데이터를 보면 <strong>오류를 내지 않고 새 사실을 만들어 맞춰 버립니다</strong>. 이 글의 실습이 그 장면을 보여 줍니다.</p>
+    </div>
+
+    <h2>예제: 문제 세 개를 심은 카탈로그</h2>
+    <p>데이터셋 다섯 개와 팀 세 개입니다. 일부러 문제를 셋 심었습니다. 오타 난 팀 IRI(<code>ex:comerce</code>), 문자열로 들어간 행 수(<code>"50000"</code>), 제목이 없는 데이터셋(<code>ex:churn-model-input</code>)입니다.</p>
+<pre><code>@prefix ex:      &lt;https://data.example.org/id/&gt; .
+@prefix voc:     &lt;https://data.example.org/vocab#&gt; .
+@prefix dcat:    &lt;http://www.w3.org/ns/dcat#&gt; .
+@prefix dcterms: &lt;http://purl.org/dc/terms/&gt; .
+@prefix prov:    &lt;http://www.w3.org/ns/prov#&gt; .
+@prefix foaf:    &lt;http://xmlns.com/foaf/0.1/&gt; .
+
+ex:payments a dcat:Dataset ;
+    dcterms:title "결제"@ko ; dcterms:publisher ex:finance ; voc:rowCount 1200000 .
+
+ex:orders a dcat:Dataset ;
+    dcterms:title "주문"@ko ; dcterms:publisher ex:commerce ; voc:rowCount 800000 ;
+    prov:wasDerivedFrom ex:payments .
+
+ex:daily-sales a dcat:Dataset ;
+    dcterms:title "일별 매출"@ko ; dcterms:publisher ex:comerce ;     # 오타
+    voc:rowCount 365 ;
+    prov:wasDerivedFrom ex:orders .
+
+ex:users a dcat:Dataset ;
+    dcterms:title "회원"@ko ; dcterms:publisher ex:commerce ;
+    voc:rowCount "50000" .                                          # 문자열
+
+ex:churn-model-input a dcat:Dataset ;                               # 제목 없음
+    dcterms:publisher ex:ml ;
+    prov:wasDerivedFrom ex:daily-sales , ex:users .
+
+ex:finance  a foaf:Organization ; foaf:name "재무팀" .
+ex:commerce a foaf:Organization ; foaf:name "커머스팀" .
+ex:ml       a foaf:Organization ; foaf:name "ML팀" .</code></pre>
+    <p><code>prov:wasDerivedFrom</code>은 "~에서 파생됐다"는 공개 어휘이고, <code>voc:</code>는 우리 조직이 직접 만든 어휘입니다. 파생 관계만 그림으로 그리면 이렇습니다.</p>
+    <figure class="figure">
+      <svg viewBox="0 0 700 176" role="img" aria-label="데이터셋 파생 관계: churn-model-input은 daily-sales와 users에서, daily-sales는 orders에서, orders는 payments에서 파생" font-family="Pretendard Variable, Pretendard, sans-serif">
+        <!-- 강조 #3182f6 / 보조 #90c2ff / 회색 #b0b8c1 / 박스 fill #fff stroke #e5e8eb / 글씨 #191f28 #4e5968 #8b95a1 -->
+        <defs><marker id="lin-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#b0b8c1"/></marker></defs>
+        <g font-size="13" text-anchor="middle">
+          <rect x="20" y="30" width="120" height="36" rx="8" fill="#fff" stroke="#d1d6db"/><text x="80" y="53" fill="#191f28">payments</text>
+          <rect x="180" y="30" width="120" height="36" rx="8" fill="#fff" stroke="#d1d6db"/><text x="240" y="53" fill="#191f28">orders</text>
+          <rect x="340" y="30" width="120" height="36" rx="8" fill="#fff" stroke="#d1d6db"/><text x="400" y="53" fill="#191f28">daily-sales</text>
+          <rect x="340" y="108" width="120" height="36" rx="8" fill="#fff" stroke="#d1d6db"/><text x="400" y="131" fill="#191f28">users</text>
+          <rect x="520" y="68" width="160" height="38" rx="8" fill="#3182f6"/><text x="600" y="92" fill="#fff" font-weight="700">churn-model-input</text>
+        </g>
+        <g stroke="#b0b8c1" stroke-width="1.5" fill="none" marker-end="url(#lin-ar)">
+          <path d="M520 80 L462 54"/><path d="M520 94 L462 122"/><path d="M340 48 H302"/><path d="M180 48 H142"/>
+        </g>
+        <text x="20" y="166" fill="#4e5968" font-size="12">화살표 = prov:wasDerivedFrom (파생된 쪽 → 원천). 왼쪽으로 따라가면 상류, 반대는 하류입니다.</text>
+      </svg>
+      <figcaption>churn-model-input의 상류는 넷입니다. 직접 적힌 것은 둘뿐이고, 나머지는 화살표를 이어서 따라가야 나옵니다.</figcaption>
+    </figure>
+
+    <h2>SPARQL: 패턴에 맞는 자리를 모두 찾습니다</h2>
+    <p>SPARQL 쿼리의 핵심은 <code>WHERE { }</code> 안의 <strong>트리플 패턴</strong>입니다. 트리플과 똑같이 생겼는데 몇 칸에 <code>?변수</code>가 들어갑니다. 엔진은 패턴 전체가 한꺼번에 맞는 변수 값의 조합을 모두 찾습니다. SQL로 치면 조인을 그래프 모양으로 쓰는 셈입니다.</p>
+<pre><code># 팀별 데이터셋 수
+SELECT ?teamName (COUNT(?ds) AS ?n) WHERE {
+  ?ds a dcat:Dataset ;
+      dcterms:publisher ?team .
+  ?team foaf:name ?teamName .
+}
+GROUP BY ?teamName
+ORDER BY DESC(?n)</code></pre>
+    <p>결과는 커머스팀 2, 재무팀 1, ML팀 1입니다. 그런데 커머스팀 데이터셋은 셋입니다. <code>ex:daily-sales</code>의 팀이 오타(<code>ex:comerce</code>)라 <code>foaf:name</code> 패턴에 맞지 않아 <strong>조용히</strong> 빠졌습니다. 패턴이 하나라도 안 맞으면 그 행은 없는 것과 같습니다. SPARQL에서 가장 먼저 익혀야 할 동작이고, 첫 번째 문제가 여기서 처음 모습을 드러냅니다.</p>
+    <p>파생 관계는 <strong>property path</strong>로 따라갑니다. 술어 뒤에 <code>+</code>를 붙이면 "한 번 이상 이어서"라는 뜻입니다.</p>
+<pre><code># 상류 전부
+SELECT ?up WHERE { ex:churn-model-input prov:wasDerivedFrom+ ?up }
+# → daily-sales, users, orders, payments
+
+# 하류 전부 (영향 분석): payments가 깨지면 어디까지 영향이 가나
+SELECT ?down WHERE { ?down prov:wasDerivedFrom+ ex:payments }
+# → orders, daily-sales, churn-model-input</code></pre>
+    <p>SQL이었다면 재귀 쿼리로 길게 짰을 내용이 한 줄입니다. 자주 쓰는 문법을 모으면 이렇습니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>문법</th><th>하는 일</th></tr></thead>
+      <tbody>
+        <tr><td><code>OPTIONAL { }</code></td><td>있으면 붙이고 없어도 행을 남김 (SQL의 LEFT JOIN)</td></tr>
+        <tr><td><code>FILTER( )</code></td><td>조건으로 거름. <code>lang()</code>, <code>datatype()</code>, <code>regex()</code>, 비교 연산</td></tr>
+        <tr><td><code>FILTER NOT EXISTS { }</code></td><td>이 패턴이 <strong>없는</strong> 것만</td></tr>
+        <tr><td><code>GROUP BY</code>, <code>COUNT</code></td><td>집계</td></tr>
+        <tr><td>property path <code>+ * ^ /</code></td><td>한 번 이상, 0번 이상, 거꾸로, 이어서 따라가기</td></tr>
+        <tr><td><code>CONSTRUCT</code></td><td>결과를 표가 아니라 새 RDF 그래프로 돌려줌</td></tr>
+        <tr><td><code>ASK</code></td><td>맞는 것이 하나라도 있는지 참/거짓으로</td></tr>
+        <tr><td><code>INSERT DATA</code>, <code>DELETE/INSERT WHERE</code></td><td>그래프 수정 (SPARQL Update)</td></tr>
+      </tbody>
+    </table></div>
+    <p>SPARQL은 2008년에 표준이 됐고, 집계, property path, 수정 기능이 들어간 지금의 SPARQL 1.1은 2013년 표준입니다. 실제 엔진은 패턴을 모든 자리에 대 보지 않고 인덱스로 후보를 좁히기 때문에, 같은 뜻의 쿼리라도 패턴 순서와 property path 범위에 따라 속도가 크게 달라질 수 있습니다.</p>
+
+    <h2>RDFS와 OWL: 적지 않은 사실을 끌어냅니다</h2>
+    <p>팀 A는 <code>dcterms:publisher</code>, 팀 B는 자체 <code>voc:owner</code>를 쓴다면, 둘이 같은 뜻이라는 것을 어디에 적어 둘까요? RDF는 이런 규칙도 트리플로 적습니다. 클래스와 속성의 관계를 적는 어휘가 <strong>RDFS</strong>이고, 더 풍부한 규칙을 얹은 것이 <strong>OWL</strong>입니다. 이렇게 적은 규칙 묶음을 <strong>온톨로지</strong>라고 부릅니다. 우리 조직의 작은 온톨로지입니다.</p>
+<pre><code>@prefix rdfs: &lt;http://www.w3.org/2000/01/rdf-schema#&gt; .
+@prefix owl:  &lt;http://www.w3.org/2002/07/owl#&gt; .
+
+voc:Asset a rdfs:Class .
+dcat:Dataset rdfs:subClassOf voc:Asset .            # 데이터셋은 자산의 한 종류
+
+voc:owner rdfs:range foaf:Organization .            # owner의 값은 조직
+dcterms:publisher rdfs:subPropertyOf voc:owner .     # publisher는 owner의 한 종류
+
+voc:upstream a owl:TransitiveProperty .             # 상류의 상류도 상류
+prov:wasDerivedFrom rdfs:subPropertyOf voc:upstream .
+voc:downstream owl:inverseOf voc:upstream .         # 하류는 상류의 반대 방향</code></pre>
+    <p>추론기(규칙을 적용해 새 트리플을 만드는 프로그램)를 돌리면 이런 트리플이 생깁니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>규칙</th><th>있던 사실</th><th>새로 생긴 사실</th></tr></thead>
+      <tbody>
+        <tr><td><code>rdfs:subClassOf</code></td><td>orders는 데이터셋</td><td>orders는 자산</td></tr>
+        <tr><td><code>rdfs:subPropertyOf</code></td><td>orders의 publisher는 커머스팀</td><td>orders의 owner는 커머스팀</td></tr>
+        <tr><td><code>owl:TransitiveProperty</code></td><td>churn → daily-sales → orders → payments</td><td>churn의 upstream은 payments (끝까지 이어짐)</td></tr>
+        <tr><td><code>owl:inverseOf</code></td><td>orders의 upstream은 payments</td><td>payments의 downstream은 orders</td></tr>
+        <tr><td><code>rdfs:range</code></td><td>daily-sales의 owner는 <code>ex:comerce</code> (오타)</td><td><strong><code>ex:comerce</code>는 조직</strong></td></tr>
+      </tbody>
+    </table></div>
+    <p>마지막 줄을 보세요. 오타 난 <code>ex:comerce</code>가 오류로 잡히는 대신 <strong>조직으로 분류</strong>됩니다. <code>rdfs:range</code>는 "값은 조직이어야 한다"는 제약이 아니라 "값으로 쓰였으니 조직이다"라는 추론 규칙이기 때문입니다. DB 스키마에 익숙한 사람이 가장 많이 틀리는 지점입니다.</p>
+    <p>OWL에는 이 밖에도 두 IRI가 같은 대상이라고 선언하는 <code>owl:sameAs</code>, 두 클래스에 동시에 속할 수 없다는 <code>owl:disjointWith</code>, 값이 하나뿐인 속성을 뜻하는 <code>owl:FunctionalProperty</code> 같은 규칙이 있습니다. OWL 전체를 추론하면 계산이 매우 무거울 수 있어서, 다루기 쉬운 부분집합인 프로필 세 가지(큰 분류 체계용 EL, DB 질의용 QL, 규칙 엔진용 RL)가 정해져 있습니다. 아래 실습의 <code>owlrl</code>은 이름대로 RL을 구현한 라이브러리입니다.</p>
+
+    <h3>열린 세계 가정</h3>
+    <p>RDFS와 OWL이 검수 도구가 될 수 없는 근본 이유는 <strong>열린 세계 가정</strong>입니다. 적혀 있지 않은 것을 "거짓"이 아니라 "모름"으로 봅니다. 제목 트리플이 없는 데이터셋을 보면 "제목이 없다"가 아니라 "제목이 어딘가 있겠지만 여기엔 안 적혔다"로 봅니다. 누구나 사실을 더하는 웹을 전제로 만들었기 때문입니다.</p>
+    <p>여기에 하나가 더 있습니다. OWL은 <strong>이름이 다르면 다른 대상이라고 가정하지 않습니다</strong>. 그래서 "담당 팀은 하나뿐(FunctionalProperty)"이라고 해 두고 담당 팀을 둘 적으면, 오류 대신 "두 팀은 같은 팀이다"(<code>owl:sameAs</code>)를 추론합니다. 실습에서 직접 봅니다.</p>
+    <p>관계형 DB와 SHACL은 반대로 <strong>닫힌 세계 가정</strong>을 씁니다. 지금 가진 데이터가 전부이고, 없으면 없는 것입니다. 품질 검사에는 이쪽이 필요합니다.</p>
+
+    <h2>SHACL: 규칙을 어긴 곳을 보고합니다</h2>
+    <p>SHACL(2017년 W3C 표준)은 검사 규칙을 <strong>shape</strong>이라는 RDF로 적습니다. 어떤 노드를 검사할지(target)와 지켜야 할 조건(constraint)을 적습니다.</p>
+<pre><code>@prefix sh:  &lt;http://www.w3.org/ns/shacl#&gt; .
+@prefix rdf: &lt;http://www.w3.org/1999/02/22-rdf-syntax-ns#&gt; .
+@prefix xsd: &lt;http://www.w3.org/2001/XMLSchema#&gt; .
+
+voc:DatasetShape a sh:NodeShape ;
+    sh:targetClass dcat:Dataset ;                 # 모든 데이터셋을 검사
+    sh:property [
+        sh:path dcterms:title ;
+        sh:minCount 1 ;                           # 제목 최소 1개
+        sh:datatype rdf:langString ;              # 언어 태그 있는 문자열
+        sh:message "데이터셋에는 언어 태그가 있는 제목이 하나 이상 있어야 합니다" ;
+    ] ;
+    sh:property [
+        sh:path dcterms:publisher ;
+        sh:minCount 1 ; sh:maxCount 1 ;           # 담당 팀은 정확히 하나
+        sh:class foaf:Organization ;              # 값은 조직으로 선언된 노드
+    ] ;
+    sh:property [
+        sh:path voc:rowCount ;
+        sh:datatype xsd:integer ;                 # 행 수는 정수
+    ] .</code></pre>
+    <p>이 외에도 IRI인지 리터럴인지(<code>sh:nodeKind</code>), 정규식(<code>sh:pattern</code>), 허용 값 목록(<code>sh:in</code>), 값 범위(<code>sh:minInclusive</code>) 같은 조건이 있고, 규칙으로 표현이 안 되면 SPARQL 쿼리를 조건으로 쓸 수도 있습니다. 검사 결과는 <strong>검증 보고서</strong>라는 RDF로 나옵니다. 통과 여부(<code>sh:conforms</code>)와 위반마다 어느 노드, 어느 속성, 어떤 값, 어떤 메시지인지가 적혀서, 보고서 자체를 SPARQL로 조회하고 저장할 수 있습니다.</p>
+    <figure class="figure">
+      <svg viewBox="0 0 700 200" role="img" aria-label="추론과 검증의 흐름: 데이터와 온톨로지는 추론기로 가서 더 커진 그래프가 되고, 데이터와 SHACL shape는 검증기로 가서 보고서가 된다" font-family="Pretendard Variable, Pretendard, sans-serif">
+        <!-- 강조 #3182f6 / 보조 #90c2ff / 회색 #b0b8c1 / 박스 fill #fff stroke #e5e8eb / 글씨 #191f28 #4e5968 #8b95a1 -->
+        <g stroke="#b0b8c1" stroke-width="1.5" fill="none">
+          <path d="M190 40 L260 70"/><path d="M190 100 L260 70"/>
+          <path d="M190 40 L260 140"/><path d="M190 160 L260 140"/>
+          <path d="M190 100 L260 140" stroke-dasharray="5 4"/>
+          <path d="M410 70 H480"/><path d="M410 140 H480"/>
+        </g>
+        <g font-size="13">
+          <rect x="20" y="20" width="170" height="40" rx="8" fill="#fff" stroke="#d1d6db"/><text x="105" y="45" fill="#191f28" text-anchor="middle">데이터 (사실들)</text>
+          <rect x="20" y="80" width="170" height="40" rx="8" fill="#fff" stroke="#d1d6db"/><text x="105" y="105" fill="#191f28" text-anchor="middle">온톨로지 (RDFS/OWL)</text>
+          <rect x="20" y="140" width="170" height="40" rx="8" fill="#fff" stroke="#d1d6db"/><text x="105" y="165" fill="#191f28" text-anchor="middle">SHACL shape</text>
+          <rect x="260" y="50" width="150" height="40" rx="8" fill="#90c2ff"/><text x="335" y="75" fill="#191f28" text-anchor="middle" font-weight="700">추론기 (owlrl)</text>
+          <rect x="260" y="120" width="150" height="40" rx="8" fill="#3182f6"/><text x="335" y="145" fill="#fff" text-anchor="middle" font-weight="700">검증기 (pyshacl)</text>
+          <rect x="480" y="50" width="200" height="40" rx="8" fill="#fff" stroke="#e5e8eb"/><text x="580" y="75" fill="#4e5968" text-anchor="middle">트리플이 늘어난 그래프</text>
+          <rect x="480" y="120" width="200" height="40" rx="8" fill="#fff" stroke="#e5e8eb"/><text x="580" y="145" fill="#4e5968" text-anchor="middle">보고서 (통과 여부, 위반 목록)</text>
+        </g>
+      </svg>
+      <figcaption>추론은 데이터에 트리플을 더하고, 검증은 데이터를 바꾸지 않고 보고서만 냅니다. 검증 전에 추론을 할지(점선)는 고를 수 있습니다.</figcaption>
+    </figure>
+
+    <h2>직접 해 보기</h2>
+    <p>Python 3.9 이상, rdflib 7, owlrl 7, pyshacl 0.2x 기준입니다. 아래 블록을 한 세션에서 순서대로 실행합니다.</p>
+<pre><code>pip install rdflib owlrl pyshacl</code></pre>
+    <p>먼저 데이터, 온톨로지, shape를 문자열로 준비합니다. 내용은 위와 같고, prefix는 한 번만 적어 Turtle과 SPARQL에 같이 씁니다.</p>
+<pre><code>from rdflib import Graph
+import owlrl
+from pyshacl import validate
+
+PREFIXES = """
+@prefix ex:      &lt;https://data.example.org/id/&gt; .
+@prefix voc:     &lt;https://data.example.org/vocab#&gt; .
+@prefix dcat:    &lt;http://www.w3.org/ns/dcat#&gt; .
+@prefix dcterms: &lt;http://purl.org/dc/terms/&gt; .
+@prefix prov:    &lt;http://www.w3.org/ns/prov#&gt; .
+@prefix foaf:    &lt;http://xmlns.com/foaf/0.1/&gt; .
+@prefix rdf:     &lt;http://www.w3.org/1999/02/22-rdf-syntax-ns#&gt; .
+@prefix rdfs:    &lt;http://www.w3.org/2000/01/rdf-schema#&gt; .
+@prefix owl:     &lt;http://www.w3.org/2002/07/owl#&gt; .
+@prefix sh:      &lt;http://www.w3.org/ns/shacl#&gt; .
+@prefix xsd:     &lt;http://www.w3.org/2001/XMLSchema#&gt; .
+"""
+Q = PREFIXES.replace("@prefix", "PREFIX").replace(" .\n", "\n")   # SPARQL용 prefix
+
+DATA = """
+ex:payments a dcat:Dataset ; dcterms:title "결제"@ko ; dcterms:publisher ex:finance ; voc:rowCount 1200000 .
+ex:orders a dcat:Dataset ; dcterms:title "주문"@ko ; dcterms:publisher ex:commerce ; voc:rowCount 800000 ;
+    prov:wasDerivedFrom ex:payments .
+ex:daily-sales a dcat:Dataset ; dcterms:title "일별 매출"@ko ; dcterms:publisher ex:comerce ; voc:rowCount 365 ;
+    prov:wasDerivedFrom ex:orders .
+ex:users a dcat:Dataset ; dcterms:title "회원"@ko ; dcterms:publisher ex:commerce ; voc:rowCount "50000" .
+ex:churn-model-input a dcat:Dataset ; dcterms:publisher ex:ml ;
+    prov:wasDerivedFrom ex:daily-sales , ex:users .
+ex:finance  a foaf:Organization ; foaf:name "재무팀" .
+ex:commerce a foaf:Organization ; foaf:name "커머스팀" .
+ex:ml       a foaf:Organization ; foaf:name "ML팀" .
+"""
+
+ONTO = """
+voc:Asset a rdfs:Class .
+dcat:Dataset rdfs:subClassOf voc:Asset .
+voc:owner rdfs:range foaf:Organization .
+dcterms:publisher rdfs:subPropertyOf voc:owner .
+voc:upstream a owl:TransitiveProperty .
+prov:wasDerivedFrom rdfs:subPropertyOf voc:upstream .
+voc:downstream owl:inverseOf voc:upstream .
+"""
+
+SHAPES = """
+voc:DatasetShape a sh:NodeShape ;
+    sh:targetClass dcat:Dataset ;
+    sh:property [ sh:path dcterms:title ; sh:minCount 1 ; sh:datatype rdf:langString ;
+                  sh:message "데이터셋에는 언어 태그가 있는 제목이 하나 이상 있어야 합니다" ] ;
+    sh:property [ sh:path dcterms:publisher ; sh:minCount 1 ; sh:maxCount 1 ; sh:class foaf:Organization ] ;
+    sh:property [ sh:path voc:rowCount ; sh:datatype xsd:integer ] .
+"""
+
+def load(*parts):
+    g = Graph()
+    for p in parts:
+        g.parse(data=PREFIXES + p, format="turtle")
+    return g
+
+def show(g, query):
+    for row in g.query(Q + query):
+        print(" | ".join(str(v) if v is not None else "-" for v in row))
+    print()
+
+data = load(DATA)
+print(len(data))     # 28</code></pre>
+
+    <h3>SPARQL로 문제 찾기</h3>
+<pre><code># 팀별 개수: 오타 때문에 커머스팀이 2로 나옴
+show(data, """SELECT ?teamName (COUNT(?ds) AS ?n) WHERE {
+  ?ds dcterms:publisher ?team . ?team foaf:name ?teamName .
+} GROUP BY ?teamName ORDER BY DESC(?n)""")
+
+# 상류, 하류
+show(data, "SELECT ?up WHERE { ex:churn-model-input prov:wasDerivedFrom+ ?up }")
+show(data, "SELECT ?down WHERE { ?down prov:wasDerivedFrom+ ex:payments }")
+
+# 제목 없는 데이터셋, 정수가 아닌 행 수
+show(data, "SELECT ?ds WHERE { ?ds a dcat:Dataset FILTER NOT EXISTS { ?ds dcterms:title ?t } }")
+show(data, "SELECT ?ds ?rows WHERE { ?ds voc:rowCount ?rows FILTER(datatype(?rows) != xsd:integer) }")</code></pre>
+    <p>세 문제 중 둘은 SPARQL로 바로 찾습니다. 하지만 오타는 "팀 개수가 이상하다"는 간접 증상으로만 보입니다. 문제를 하나씩 쿼리로 찾으려면 무엇을 찾을지 미리 알아야 합니다.</p>
+
+    <h3>추론기를 돌리면</h3>
+<pre><code>g = load(DATA, ONTO)
+before = len(g)
+owlrl.DeductiveClosure(owlrl.OWLRL_Semantics).expand(g)
+print(before, "→", len(g))
+
+print(g.query(Q + "ASK { ex:orders a voc:Asset }").askAnswer)            # True
+print(g.query(Q + "ASK { ex:comerce a foaf:Organization }").askAnswer)   # True: 오타가 조직이 됨
+show(g, "SELECT ?up WHERE { ex:churn-model-input voc:upstream ?up }")   # 4개
+show(g, "SELECT ?d WHERE { ex:payments voc:downstream ?d }")            # 3개
+
+# 담당 팀이 하나뿐이라고 해 두고 둘을 적으면?
+g2 = load(DATA, ONTO, "voc:owner a owl:FunctionalProperty . ex:orders dcterms:publisher ex:finance .")
+owlrl.DeductiveClosure(owlrl.OWLRL_Semantics).expand(g2)
+print(g2.query(Q + "ASK { ex:commerce owl:sameAs ex:finance }").askAnswer)   # True: 오류가 아니라 "같은 팀"</code></pre>
+    <p>추론 뒤 트리플 수가 크게 늘어나는 것은 우리 사실 외에 "모든 것은 자원이다" 같은 표준이 정한 기본 사실(공리)도 함께 더해지기 때문입니다. 핵심은 마지막 두 결과입니다. 오타는 조직이 되고, 규칙 위반은 "두 팀이 같다"는 이상한 결론이 됩니다. 품질 규칙을 OWL로 적으면 위반이 <strong>오류가 아니라 이상한 추론</strong>으로 나타납니다.</p>
+
+    <h3>SHACL로 검증하면</h3>
+<pre><code>shapes = load(SHAPES)
+onto = load(ONTO)
+
+conforms, report, text = validate(data, shacl_graph=shapes)
+print(conforms)              # False
+show(report, """SELECT ?node ?path ?msg WHERE {
+  ?r a sh:ValidationResult ; sh:focusNode ?node ; sh:resultMessage ?msg .
+  OPTIONAL { ?r sh:resultPath ?path }
+}""")
+# 위반 3건: churn-model-input 제목 없음 / users 행 수 타입 / daily-sales 담당 팀이 조직이 아님
+
+conforms2, report2, _ = validate(data, shacl_graph=shapes, ont_graph=onto, inference="rdfs")
+print(conforms2)             # False
+show(report2, "SELECT ?node WHERE { ?r a sh:ValidationResult ; sh:focusNode ?node }")
+# 위반 2건: RDFS 추론이 ex:comerce를 조직으로 만들어서 오타 위반이 사라짐</code></pre>
+    <p>SHACL은 심어 둔 세 문제를 모두, 그리고 직접 찾아 달라고 하지 않아도 한 번에 보고합니다. 그런데 같은 shape이라도 검증 전에 RDFS 추론을 켜면 오타 위반이 사라집니다. 추론과 검증을 함께 쓸 때는 <strong>어떤 추론을 켜고 검사하는지</strong> 정해 두어야 하고, 이 예처럼 <code>rdfs:range</code>가 있으면 추론 없이 검사해야 오타를 잡습니다.</p>
+
+    <h2>무엇을 언제 쓰나</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>기술</th><th>목적</th><th>세계 가정</th><th>규칙을 어기면</th><th>도구</th><th>주로 쓰는 곳</th></tr></thead>
+      <tbody>
+        <tr><td>RDFS</td><td>클래스, 속성 계층과 추론</td><td>열린 세계</td><td>새 트리플이 추론됨</td><td>거의 모든 RDF 도구</td><td>가벼운 어휘 정의</td></tr>
+        <tr><td>OWL 2</td><td>풍부한 의미 정의, 추론, 모순 찾기</td><td>열린 세계, 이름이 달라도 같을 수 있음</td><td>새 사실 추론 또는 모순</td><td>Protégé, HermiT, owlrl, GraphDB</td><td>바이오·의료 온톨로지, 분류 체계</td></tr>
+        <tr><td>SHACL</td><td>데이터 검증</td><td>닫힌 세계</td><td>보고서에 위반</td><td>pyshacl, Jena, RDF4J, TopBraid</td><td>품질 검사, 팀 간 데이터 계약</td></tr>
+        <tr><td>ShEx</td><td>데이터 검증 (더 짧은 문법)</td><td>닫힌 세계</td><td>검증 실패</td><td>PyShEx 등</td><td>Wikidata, 의료 데이터 교환</td></tr>
+      </tbody>
+    </table></div>
+    <p>질의 언어끼리 비교하면, SPARQL은 RDF 그래프를 트리플 패턴으로 묻고 경로를 property path로 따라갑니다. SQL은 표를 조인으로 묻고 경로는 재귀 쿼리로, 속성 그래프의 Cypher와 GQL은 화살표 그림 같은 패턴으로 묻습니다. SPARQL은 HTTP로 쿼리를 주고받는 방식까지 표준이라, Wikidata처럼 공개 엔드포인트에 바로 쿼리를 날릴 수 있다는 점이 다릅니다.</p>
+    <p>고르는 기준은 이렇습니다. 조회, 리니지(데이터가 어디서 와서 어디로 가는지), 영향 분석은 SPARQL입니다. "A는 B의 한 종류", "이 속성은 저 속성과 같은 뜻" 정도의 의미 공유는 RDFS로 충분하고, 동의어, 역관계, 이행 관계를 자동으로 끌어내야 하면 OWL 프로필 하나를 골라 씁니다. "반드시 있어야 한다", "이 타입이어야 한다"는 품질 규칙은 OWL이 아니라 SHACL로 적습니다.</p>
+
+    <h2>메타데이터 파이프라인에 놓기</h2>
+<pre><code>팀별 원천 (DB, 시트, JSON)
+   → 변환기: 팀별 Turtle, 팀마다 named graph 하나
+   → SHACL 검증 (CI 단계): 위반이 있으면 적재 중단, 보고서를 팀에 전달
+   → 트리플 스토어 적재 (Fuseki, GraphDB 등)
+   → 추론: 적재할 때 미리 하거나 스토어의 규칙 기능에 맡김
+   → SPARQL: 리니지 조회, 영향 분석, 카탈로그 화면</code></pre>
+    <div class="table-wrap"><table>
+      <thead><tr><th>정할 것</th><th>기준</th></tr></thead>
+      <tbody>
+        <tr><td>검증 위치</td><td>적재 전 CI 단계에 두면 나쁜 데이터가 그래프에 들어가지 않음. shape 파일을 Git에 두고 팀과 계약처럼 공유</td></tr>
+        <tr><td>추론 시점</td><td>적재할 때 미리 추론해 저장하면 조회가 빠르지만 원본이 바뀌면 다시 계산. 조회할 때 규칙을 적용하면 저장은 작고 조회가 느림. 이행 관계 하나 정도면 추론 없이 property path로 충분</td></tr>
+        <tr><td>온톨로지 범위</td><td>공개 어휘(DCAT, Dublin Core, PROV) 위에 자기 클래스와 속성 몇 개만 얹기로 시작. 규칙이 늘수록 추론 결과를 설명하기 어려워짐</td></tr>
+      </tbody>
+    </table></div>
+    <p>SPARQL을 더 연습하고 싶다면 Wikidata의 <code>https://query.wikidata.org/</code>에서 바로 돌려 볼 수 있습니다. <code>SELECT ?x WHERE { ?x wdt:P31 wd:Q5 } LIMIT 5</code>는 "사람(Q5)의 한 사례(P31)"인 항목 다섯 개를 돌려줍니다.</p>
+
+    <h2>자주 하는 실수</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>증상</th><th>원인</th><th>해결</th></tr></thead>
+      <tbody>
+        <tr><td>오타 난 IRI가 오류 없이 "조직"이 됨</td><td><code>rdfs:range</code>, <code>rdfs:domain</code>을 제약으로 착각</td><td>제약은 SHACL로. range, domain은 추론 규칙</td></tr>
+        <tr><td>"하나뿐"인 속성에 값이 둘인데 두 대상이 같아짐</td><td>열린 세계 가정, 이름이 다르면 다르다고 가정하지 않음</td><td>개수 검사는 SHACL <code>sh:maxCount</code>로</td></tr>
+        <tr><td>엉뚱한 대상끼리 속성이 섞임</td><td>비슷하다는 이유로 <code>owl:sameAs</code>를 씀. sameAs는 모든 사실을 공유함</td><td>약한 연결은 <code>skos:exactMatch</code>, <code>skos:closeMatch</code>로</td></tr>
+        <tr><td>결과에서 일부 대상이 조용히 빠짐</td><td>없을 수도 있는 속성을 필수 패턴으로 씀</td><td>선택 속성은 <code>OPTIONAL</code>로 감싸고, 전체 개수를 먼저 세어 비교</td></tr>
+        <tr><td>property path 쿼리가 끝나지 않음</td><td>큰 그래프에서 <code>?a ex:p* ?b</code>처럼 양쪽을 다 열어 둠</td><td>시작점을 고정하고, 자주 쓰는 경로는 미리 추론해 저장</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>셀프 체크</h2>
+    <details class="qa"><summary>Q. SPARQL 쿼리 결과에 어떤 데이터셋이 안 나온다. 가장 먼저 의심할 것은?</summary><p>WHERE 안의 패턴 중 그 데이터셋에 맞지 않는 것이 있는지입니다. 하나라도 안 맞으면 행이 사라집니다. 없을 수 있는 속성은 OPTIONAL로 감싸고, 패턴을 하나씩 지워 가며 어디서 빠지는지 찾습니다.</p></details>
+    <details class="qa"><summary>Q. <code>voc:owner rdfs:range foaf:Organization</code>인데 사람 IRI를 owner로 넣었다. 추론기는 무엇을 하나?</summary><p>오류 없이 그 사람이 <code>foaf:Organization</code>이라고 추론합니다. 사람이면서 조직인 것이 모순이 되려면 OWL로 두 클래스가 겹칠 수 없다(<code>owl:disjointWith</code>)고 따로 적어야 합니다.</p></details>
+    <details class="qa"><summary>Q. "모든 데이터셋에 제목이 있어야 한다"를 OWL로 적었는데 제목 없는 데이터셋이 오류가 안 난다. 왜인가?</summary><p>열린 세계 가정 때문입니다. 제목 트리플이 없으면 OWL은 "어딘가 있지만 모른다"로 봅니다. 필수 여부 검사는 닫힌 세계인 SHACL의 <code>sh:minCount 1</code>로 해야 합니다.</p></details>
+    <details class="qa"><summary>Q. 리니지 조회에 TransitiveProperty 추론 대신 property path를 쓰는 편이 나은 경우는?</summary><p>이행 관계 하나만 필요하고 데이터가 자주 바뀔 때입니다. property path는 데이터를 늘리지 않고 조회할 때만 따라가므로, 원본이 바뀌어도 다시 계산할 것이 없습니다.</p></details>
+    <details class="qa"><summary>Q. 같은 데이터와 shape인데 inference="rdfs"를 켜자 위반이 줄었다. 어떻게 해석해야 하나?</summary><p>추론이 위반의 원인을 "채워" 버린 것입니다. 이 글에서는 range 추론이 오타 IRI에 조직 타입을 붙였습니다. 검사 대상이 원본인지 추론된 데이터인지 정하고, 입력 오류를 잡으려면 추론 없이 검사합니다.</p></details>
+
+    <h2>정리</h2>
+    <div class="summary"><ul>
+      <li>SPARQL은 변수가 든 트리플 패턴을 그래프에 맞춰 보는 질의 언어입니다. 패턴 하나라도 안 맞으면 행이 사라지고, 경로는 property path로 따라갑니다.</li>
+      <li>RDFS/OWL은 스키마처럼 보이지만 제약이 아니라 추론 규칙입니다. range는 타입을 만들고, 하나뿐인 속성에 값이 둘이면 두 값이 같다고 추론합니다.</li>
+      <li>그 바탕에는 열린 세계 가정, 그리고 이름이 다르면 다르다고 가정하지 않는다는 원칙이 있습니다.</li>
+      <li>품질 검사는 닫힌 세계의 SHACL로 하고, 결과는 RDF 보고서로 받습니다. 검증 전에 추론을 켤지는 따로 정해야 합니다.</li>
+      <li>3편에서는 이 그래프를 실제 데이터로 만들고 LLM에 붙입니다.</li>
+    </ul></div>
+
+    <h3>용어</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>용어</th><th>뜻</th></tr></thead>
+      <tbody>
+        <tr><td>트리플 패턴</td><td>변수가 들어간 트리플. SPARQL이 그래프에 맞춰 보는 단위</td></tr>
+        <tr><td>property path</td><td>술어를 여러 번, 거꾸로, 이어서 따라가는 SPARQL 문법</td></tr>
+        <tr><td>온톨로지</td><td>클래스와 속성, 그 관계를 RDFS/OWL로 적은 규칙 묶음</td></tr>
+        <tr><td>추론 / 검증</td><td>규칙으로 트리플을 더하기 / 데이터를 그대로 두고 규칙 위반을 보고하기</td></tr>
+        <tr><td>열린 세계 / 닫힌 세계</td><td>적혀 있지 않으면 모름(OWL) / 적혀 있지 않으면 없음(SHACL, SQL)</td></tr>
+        <tr><td>rdf:type / rdfs:subClassOf</td><td>개체와 클래스의 관계 / 클래스와 클래스의 관계</td></tr>
+        <tr><td>owl:sameAs / owl:equivalentClass</td><td>두 개체가 같은 것 / 두 클래스의 구성원이 같음</td></tr>
+        <tr><td>shape / 검증 보고서</td><td>SHACL 검사 규칙 / 위반 목록이 담긴 RDF 결과</td></tr>
+        <tr><td>TBox / ABox</td><td>클래스와 속성에 대한 문장(온톨로지) / 개별 대상에 대한 문장(데이터)</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>참고 자료</h3>
+    <ul>
+      <li><a href="https://www.w3.org/TR/sparql11-query/">W3C: SPARQL 1.1 Query Language</a>, <a href="https://www.w3.org/TR/sparql11-update/">Update</a></li>
+      <li><a href="https://www.w3.org/TR/rdf11-schema/">W3C: RDF Schema 1.1</a></li>
+      <li><a href="https://www.w3.org/TR/owl2-primer/">W3C: OWL 2 Primer</a>, <a href="https://www.w3.org/TR/owl2-profiles/">OWL 2 Profiles</a></li>
+      <li><a href="https://www.w3.org/TR/shacl/">W3C: Shapes Constraint Language (SHACL)</a></li>
+      <li><a href="https://github.com/RDFLib/pySHACL">pySHACL</a>, <a href="https://github.com/RDFLib/OWL-RL">OWL-RL (owlrl)</a></li>
+    </ul>
+
+    <nav class="series-pager" aria-label="이전·다음 편">
+      <a href="../rdf-turtle/"><span>← 이전 1편</span>데이터 모델과 직렬화</a>
+      <a class="next" href="../rdf-knowledge-graph-llm/"><span>다음 3편 →</span>지식 그래프와 LLM</a>
+    </nav>
+  </main>
+  <footer class="site-footer">naelog · dev</footer>
+  <script src="../../assets/edit.js"></script>
+</body>
+</html>

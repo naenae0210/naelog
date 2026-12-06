@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Connecting a knowledge graph to an LLM: RML, text-to-SPARQL, GraphRAG · naelog</title>
+  <meta name="description" content="LLMs speak well but invent facts; knowledge graphs are precise but need SPARQL to ask. We build the graph from existing data with RML, then cover three ways for an LLM to query a graph, read it and write to it." />
+  <!-- 홈 목록에 쓰이는 정보 -->
+  <meta name="post:log" content="dev" />
+  <meta name="post:date" content="2026-12-06" />
+  <meta name="post:series" content="RDF" />
+  <meta name="post:part" content="3" />
+  <meta name="post:category" content="Data" />
+  <meta name="post:tags" content="Knowledge graph, LLM, GraphRAG, SPARQL, RML" />
+  <link rel="stylesheet" href="../../../assets/naedevlog.css" />
+  <link rel="alternate" hreflang="ko" href="../../../posts/rdf-knowledge-graph-llm/" />
+  <script src="../../../assets/site.js"></script>
+  <style>
+    /* 설명이 긴 표는 칸 안에서 줄바꿈한다 */
+    .table-wrap td:not(.num) { white-space: normal; min-width: 7em; }
+    .table-wrap th { white-space: nowrap; }
+    /* 셀프 체크: 답은 접어 둔다 */
+    details.qa { border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px; margin: 0 0 12px; }
+    details.qa summary { cursor: pointer; font-weight: 600; color: var(--text); }
+    details.qa[open] summary { margin-bottom: 10px; }
+    details.qa p { margin: 0; color: var(--sub); }
+  </style>
+</head>
+<body>
+  <header class="site-header"><div class="inner">
+    <a class="logo" href="../../">naelog</a>
+    <nav class="nav">
+      <a href="../../dev/" aria-current="page">dev</a>
+      <a href="../../book/">book</a>
+      <a href="../../scrap/">scrap</a>
+    </nav>
+  </div></header>
+
+  <main class="wrap">
+    <div class="category">RDF · Part 3</div>
+    <h1>Connecting a knowledge graph to an LLM: RML, text-to-SPARQL, GraphRAG</h1>
+    <p class="lead">LLMs speak well but invent facts; knowledge graphs are precise but need SPARQL to ask. Connect the two and each covers the other's weakness. We go from building the graph to having an LLM query it, read it and write to it.</p>
+    <div class="post-meta">
+      <span>2026.12.06</span><span class="dot"></span><span>17 min</span>
+      <span class="tag">Knowledge graph</span><span class="tag">LLM</span><span class="tag">GraphRAG</span><span class="tag">SPARQL</span><span class="tag">RML</span>
+    </div>
+
+    <nav class="series" aria-label="RDF series">
+      <div class="series-label">RDF notes · 3 parts</div>
+      <a href="../rdf-turtle/"><span>Part 1</span>Data model and serialization<small>RDF and Turtle: data as three-word sentences</small></a>
+      <a href="../rdf-sparql-owl-shacl/"><span>Part 2</span>Querying, reasoning, validating<small>SPARQL, RDFS/OWL, SHACL</small></a>
+      <a href="../rdf-knowledge-graph-llm/" aria-current="page"><span>Part 3 · reading now</span>Knowledge graphs and LLMs<small>RML, text-to-SPARQL, GraphRAG</small></a>
+    </nav>
+
+    <p><strong>Parts 1 and 2 recap:</strong> RDF is a graph of triples; SPARQL finds patterns, RDFS/OWL infer and SHACL validates. The example was five datasets and their derivation links.</p>
+    <p>Say you hook this catalog up to an internal chatbot. Ask an LLM directly "which datasets are affected if the payments data breaks?" and, never having seen your company's data, it invents plausible names. The graph, on the other hand, knows the answer precisely, but the person asking has to know how to write <code>prov:wasDerivedFrom+</code>. This part is about connecting the two. There's one step before that: in parts 1 and 2 we wrote Turtle by hand, but real data lives in databases and CSV files.</p>
+
+    <h2>First, build the graph: R2RML and RML</h2>
+    <p>The easiest way to turn database tables or CSV into RDF is a Python script that builds triples line by line. That's fine at first, but as sources multiply, each script handles IRI rules and types slightly differently, and typos like the <code>ex:comerce</code> we planted in part 2 start to happen for real.</p>
+    <p><strong>R2RML</strong> (a W3C standard from 2012) writes these conversion rules as a <strong>mapping file</strong> instead of code. Write in Turtle that "each row of this table becomes a subject with this IRI, and this column becomes the value of this predicate", and a mapping engine produces the triples. R2RML covers only relational databases; <strong>RML</strong> extends it to CSV, JSON and XML.</p>
+    <p>Suppose part 2's catalog is managed as three CSV files.</p>
+<pre><code>datasets.csv                                lineage.csv                   teams.csv
+name,title,team,rows                        dataset,upstream              team,name
+payments,Payments,finance,1200000           orders,payments               finance,Finance team
+orders,Orders,commerce,800000               daily-sales,orders            commerce,Commerce team
+daily-sales,Daily sales,commerce,365        churn-model-input,daily-sales ml,ML team
+users,Users,commerce,50000                  churn-model-input,users
+churn-model-input,,ml,</code></pre>
+    <p>The RML mapping looks like this. Each table gets one <code>TriplesMap</code>, stating how to build the subject (<code>subjectMap</code>) and which predicate each column goes to (<code>predicateObjectMap</code>).</p>
+<pre><code>@prefix rr:      &lt;http://www.w3.org/ns/r2rml#&gt; .
+@prefix rml:     &lt;http://semweb.mmlab.be/ns/rml#&gt; .
+@prefix ql:      &lt;http://semweb.mmlab.be/ns/ql#&gt; .
+@prefix dcat:    &lt;http://www.w3.org/ns/dcat#&gt; .
+@prefix dcterms: &lt;http://purl.org/dc/terms/&gt; .
+@prefix prov:    &lt;http://www.w3.org/ns/prov#&gt; .
+@prefix foaf:    &lt;http://xmlns.com/foaf/0.1/&gt; .
+@prefix voc:     &lt;https://data.example.org/vocab#&gt; .
+@prefix xsd:     &lt;http://www.w3.org/2001/XMLSchema#&gt; .
+
+&lt;#Datasets&gt; a rr:TriplesMap ;
+  rml:logicalSource [ rml:source "datasets.csv" ; rml:referenceFormulation ql:CSV ] ;
+  rr:subjectMap [ rr:template "https://data.example.org/id/{name}" ; rr:class dcat:Dataset ] ;
+  rr:predicateObjectMap [ rr:predicate dcterms:title ;
+      rr:objectMap [ rml:reference "title" ; rr:language "en" ] ] ;              # column value → literal
+  rr:predicateObjectMap [ rr:predicate dcterms:publisher ;
+      rr:objectMap [ rr:template "https://data.example.org/id/{team}" ] ] ;     # template → IRI
+  rr:predicateObjectMap [ rr:predicate voc:rowCount ;
+      rr:objectMap [ rml:reference "rows" ; rr:datatype xsd:integer ] ] .
+
+&lt;#Lineage&gt; a rr:TriplesMap ;
+  rml:logicalSource [ rml:source "lineage.csv" ; rml:referenceFormulation ql:CSV ] ;
+  rr:subjectMap [ rr:template "https://data.example.org/id/{dataset}" ] ;
+  rr:predicateObjectMap [ rr:predicate prov:wasDerivedFrom ;
+      rr:objectMap [ rr:template "https://data.example.org/id/{upstream}" ] ] .
+
+&lt;#Teams&gt; a rr:TriplesMap ;
+  rml:logicalSource [ rml:source "teams.csv" ; rml:referenceFormulation ql:CSV ] ;
+  rr:subjectMap [ rr:template "https://data.example.org/id/{team}" ; rr:class foaf:Organization ] ;
+  rr:predicateObjectMap [ rr:predicate foaf:name ; rr:objectMap [ rml:reference "name" ] ] .</code></pre>
+    <p>Two things matter. <code>rml:reference</code> uses a column value as a literal, and <code>rr:template</code> plugs column values in to build an IRI. Because the IRI rule (<code>https://data.example.org/id/{...}</code>) lives in one place in the mapping, team IRIs being spelled differently across sources becomes structurally impossible. And since the row count carries <code>xsd:integer</code>, part 2's string problem like <code>"50000"</code> doesn't arise either.</p>
+    <p>In Python, running the mapping with Morph-KGC returns an rdflib graph directly. Run the code below in a folder holding the three CSVs and the mapping saved as <code>mapping.ttl</code>.</p>
+<pre><code>pip install morph-kgc rdflib pyshacl</code></pre>
+<pre><code>import morph_kgc
+
+g = morph_kgc.materialize("""
+[DataSource1]
+mappings: mapping.ttl
+""")
+print(len(g))                      # 28: the same facts as part 2's example (empty cells produce no triples)
+print(g.serialize(format="turtle")[:600])</code></pre>
+    <p class="caption">A new version of RML (namespace <code>http://w3id.org/rml/</code>) is being finalized in a W3C community group. The example uses the older namespace that is still widely supported, and Morph-KGC reads both forms as well as R2RML. Check your engine's settings for details such as how empty cells are handled.</p>
+    <p>There's also a way to leave the database where it is instead of "moving" it into a graph. Tools like Ontop use the same R2RML mapping to rewrite each SPARQL query into SQL and send it to the database (a virtual knowledge graph). Consider it when data changes often and you don't want a copy.</p>
+
+    <h2>Three ways to connect an LLM and a graph</h2>
+    <p>With the graph in place, we connect it to an LLM. There are three directions.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Method</th><th>What the LLM does</th><th>Questions it suits</th></tr></thead>
+      <tbody>
+        <tr><td>text-to-SPARQL</td><td><strong>Translates</strong> the question into SPARQL and polishes the result into prose</td><td>Questions with definite answers: counts, lists, paths</td></tr>
+        <tr><td>Graph RAG</td><td><strong>Reads</strong> graph fragments related to the question and answers</td><td>Questions that explain surrounding context, like "tell me about this dataset"</td></tr>
+        <tr><td>Graph extraction</td><td>Extracts triples from documents and <strong>writes</strong> them to the graph</td><td>When there's no graph yet, or knowledge lives only in documents</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>text-to-SPARQL: translating questions into queries</h2>
+    <p>Give the LLM a <strong>schema summary</strong> of the graph (which classes and properties exist and what they mean) plus a few examples, and have it write SPARQL for the question. Hand the query results back to the LLM and you get an answer people can read. Facts come from the graph; words come from the LLM.</p>
+    <p>Running the output as is would be risky, so put a <strong>check</strong> in between. LLMs can invent predicates that don't exist (<code>voc:ownedBy</code> instead of <code>voc:owner</code>), get syntax wrong, or occasionally produce a query that deletes data.</p>
+<pre><code>import re
+from rdflib.plugins.sparql import prepareQuery
+
+PFX = """
+PREFIX ex:      &lt;https://data.example.org/id/&gt;
+PREFIX voc:     &lt;https://data.example.org/vocab#&gt;
+PREFIX dcat:    &lt;http://www.w3.org/ns/dcat#&gt;
+PREFIX dcterms: &lt;http://purl.org/dc/terms/&gt;
+PREFIX prov:    &lt;http://www.w3.org/ns/prov#&gt;
+PREFIX foaf:    &lt;http://xmlns.com/foaf/0.1/&gt;
+"""
+
+SCHEMA = PFX + """
+Classes: dcat:Dataset (dataset), foaf:Organization (team)
+Properties:
+  dcterms:title        dataset title, English string (@en)
+  dcterms:publisher    dataset → owning team
+  prov:wasDerivedFrom  dataset → source dataset. Multiple steps: prov:wasDerivedFrom+
+  voc:rowCount         row count (integer)
+  foaf:name            team name
+Example:
+  Question: titles of the commerce team's datasets
+  Query: SELECT ?title WHERE { ?ds dcterms:publisher ?t ; dcterms:title ?title . ?t foaf:name "Commerce team" }
+"""
+ALLOWED = {"dcat:Dataset", "foaf:Organization", "dcterms:title", "dcterms:publisher",
+           "prov:wasDerivedFrom", "voc:rowCount", "foaf:name"}
+
+def ask_llm(prompt: str) -> str:
+    raise NotImplementedError("replace with a call to the LLM API you use")
+
+def check(q: str) -&gt; str:
+    q = q.strip().removeprefix("```sparql").removeprefix("```").removesuffix("```").strip()
+    parsed = prepareQuery(PFX + q)                         # syntax errors and UPDATE statements raise here
+    if parsed.algebra.name not in ("SelectQuery", "AskQuery"):
+        raise ValueError("read-only queries only")
+    for name in re.findall(r"\b(?:dcat|dcterms|prov|foaf|voc):[A-Za-z]\w*", q):
+        if name not in ALLOWED:
+            raise ValueError(f"name not in schema: {name}")   # block invented predicates
+    if parsed.algebra.name == "SelectQuery" and "LIMIT" not in q.upper():
+        q += "\nLIMIT 100"
+    return q
+
+def answer(question: str) -&gt; str:
+    q = check(ask_llm(f"{SCHEMA}\nUsing only the schema above, write one SPARQL query, without PREFIX lines, that answers the question.\nQuestion: {question}"))
+    rows = [[str(v) for v in r] for r in g.query(PFX + q)]
+    return ask_llm(f"Question: {question}\nQuery results: {rows}\n"
+                   "Answer only from the results. If the results are empty, say you don't know.")
+
+# answer("Which datasets are affected if the payments data breaks?")
+# expected query: SELECT ?t WHERE { ?d prov:wasDerivedFrom+ ex:payments ; dcterms:title ?t }</code></pre>
+    <p>The strength of this approach is <strong>precision</strong>. "Everything affected" is a question that crosses three steps, and as long as the query is right, nothing is missed. Counts and sums are computed by the engine, not by the LLM. The weakness is that a wrong query means a wrong answer, so in practice you add the following.</p>
+    <ul>
+      <li><strong>A read-only endpoint and timeouts.</strong> Even a query that passes the checks can run long because of property paths. rdflib has no timeout, so a real service runs queries on a triple store's read-only endpoint with a time limit.</li>
+      <li><strong>An evaluation set.</strong> Keep a few dozen "question, correct query" pairs and check that results match the correct queries whenever you change the prompt or model.</li>
+      <li><strong>Managing the schema summary.</strong> Putting the whole ontology in the prompt makes it long and confusing. Keep it short, with only the classes and properties actually used, each with a meaning and an example. Part 2's advice to "add only a little on top of public vocabularies" helps here too.</li>
+    </ul>
+
+    <h2>Graph RAG: having it read the relevant part</h2>
+    <p>RAG (retrieval-augmented generation) finds material related to the question and puts it in the prompt. The common form is <strong>vector RAG</strong>, which chunks documents, embeds them and finds chunks similar to the question. Graph RAG finds and inserts <strong>part of the graph</strong> instead of chunks. The steps:</p>
+    <ol>
+      <li>Find graph entities in the question (entity linking). Here we check whether titles and team names appear in the question; real systems use alias lists or embedding search.</li>
+      <li>Collect neighboring triples up to a few steps (hops) away from them.</li>
+      <li>Turn the collected triples into Turtle or sentences, put them in the prompt, and have the model answer only from them.</li>
+    </ol>
+<pre><code>from rdflib import Graph, URIRef
+from rdflib.namespace import DCTERMS, FOAF, RDF
+
+def find_entities(g, question):
+    return {s for p in (DCTERMS.title, FOAF.name)
+              for s, o in g.subject_objects(p) if str(o).lower() in question.lower()}
+
+def neighborhood(g, seeds, hops=2):
+    nodes, frontier = set(seeds), set(seeds)
+    for _ in range(hops):
+        nxt = set()
+        for n in frontier:
+            nxt |= {o for p, o in g.predicate_objects(n) if p != RDF.type and isinstance(o, URIRef)}
+            nxt |= set(g.subjects(None, n))
+        frontier = nxt - nodes
+        nodes |= nxt
+    sub = Graph(namespace_manager=g.namespace_manager)
+    for n in nodes:
+        for t in g.triples((n, None, None)):
+            sub.add(t)
+    return sub
+
+question = "Which datasets are affected if the payments data breaks?"
+context = neighborhood(g, find_entities(g, question)).serialize(format="turtle")
+print(context)
+# prompt = f"Answer only from the facts below.\n{context}\nQuestion: {question}"</code></pre>
+    <p>We don't follow <code>rdf:type</code> because passing through a class node like <code>dcat:Dataset</code> would drag in every dataset at once and blow up the neighborhood.</p>
+    <p>The output reveals the limit. The 2-hop neighborhood contains payments, orders, daily-sales and the teams, but <strong>not churn-model-input</strong>, which is three steps from payments. More hops would catch it, but irrelevant triples would grow too and lengthen the prompt. So <strong>questions needing an exact scope</strong>, like "everything affected", suit text-to-SPARQL, while <strong>questions explaining surrounding context</strong>, like "tell me about this dataset", suit graph RAG. Vector RAG is weak at both: it can find chunks similar to "payments", but it can't follow relationships that hop across several documents.</p>
+    <div class="callout info"><span class="label">Two meanings of the name GraphRAG</span><p>Broadly, "GraphRAG" refers to any approach that uses a graph as retrieval grounding, as above. Narrowly, it refers to a specific method Microsoft published in 2024. That method doesn't start from an existing graph. It uses an LLM to extract entities and relationships from a pile of documents into a graph, splits the graph into communities (densely connected clusters) and pre-writes a summary for each. That lets it answer questions about the whole, like "what are the main themes across these documents?" Most implementations don't use RDF or SPARQL, so despite the shared name its starting point differs from the graph RAG in this post.</p></div>
+
+    <h2>When the LLM writes to the graph: SHACL guards the door</h2>
+    <p>There's the opposite direction too: using an LLM to extract knowledge that lives only in wiki pages or meeting notes, like "this dataset is built from that one", and putting it in the graph. Convenient, but LLMs produce wrong triples with confidence. That's where part 2's SHACL becomes the <strong>entrance check</strong>.</p>
+<pre><code>from pyshacl import validate
+
+doc = "The daily sales dataset is owned by the commerce team and aggregated daily from the orders data."
+llm_ttl = ask_llm(f"{SCHEMA}\nUsing only the vocabulary above, write the facts in this sentence as Turtle triples. Omit PREFIX lines.\n{doc}")
+
+cand = Graph().parse(data=PFX + llm_ttl, format="turtle")      # 1st: syntax check (Turtle also reads the PREFIX form)
+ok, _, report = validate(cand, shacl_graph=shapes)              # 2nd: rule check with part 2's SHAPES
+print(ok)
+print(report)                                                   # on failure, send to a person or back to the LLM to fix</code></pre>
+    <p class="caption"><code>shapes</code> is the graph loaded from part 2's SHAPES string. If the extraction lacks team information it fails the <code>sh:class foaf:Organization</code> check, so include the existing graph's team triples when validating.</p>
+    <p>Even triples that pass the check are better kept out of the main graph, in a separate <strong>named graph</strong> as seen in part 1. Attach "these triples came from this document, on this date, by LLM extraction" to the graph's name, and when something wrong is found you can remove just that batch wholesale, and when answering you can show "facts confirmed by people" apart from "extracted facts".</p>
+<pre><code>GRAPH &lt;https://data.example.org/graph/llm-extract/2026-12-06-001&gt; {
+    ex:daily-sales prov:wasDerivedFrom ex:orders .
+}
+&lt;https://data.example.org/graph/llm-extract/2026-12-06-001&gt;
+    prov:wasDerivedFrom &lt;https://wiki.example.org/sales-pipeline&gt; ;
+    prov:generatedAtTime "2026-12-06T10:00:00"^^xsd:dateTime .</code></pre>
+
+    <h2>What to use when</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Situation</th><th>Look at first</th><th>Why</th></tr></thead>
+      <tbody>
+        <tr><td>Data is organized in databases and CSV</td><td>Build the graph with RML/R2RML</td><td>IRI and type rules managed in one place, the mapping</td></tr>
+        <tr><td>Query the database as a graph without copying it</td><td>Virtual knowledge graph (Ontop etc.)</td><td>Rewrites SPARQL into SQL against the source</td></tr>
+        <tr><td>Exact counts, lists, multi-step relations</td><td>text-to-SPARQL</td><td>The engine computes, so nothing is missed</td></tr>
+        <tr><td>Explaining one thing's surroundings</td><td>Graph RAG</td><td>The model reads neighbors with no query to write</td></tr>
+        <tr><td>Knowledge lives only in documents</td><td>LLM extraction + SHACL + named graphs</td><td>Collect automatically, filter at the door, keep provenance</td></tr>
+        <tr><td>Questions about themes across a pile of documents</td><td>Microsoft GraphRAG family</td><td>Summarizes the extracted graph per cluster ahead of time</td></tr>
+      </tbody>
+    </table></div>
+    <p>Real chatbots mix two or more of these. Classify the question first: aggregation or path questions go to text-to-SPARQL, explanatory ones to graph RAG, and if SPARQL fails or returns nothing, try graph RAG once more. Tools and methods in this area are changing fast, so treat this combination as a starting point.</p>
+
+    <h2>Common mistakes</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Symptom</th><th>Cause</th><th>Fix</th></tr></thead>
+      <tbody>
+        <tr><td>The LLM's query returns 0 rows and the answer is "none"</td><td>Nonexistent predicates, string comparisons ignoring language tags</td><td>A check that allows only schema names; note pitfalls like <code>@en</code> in the schema summary</td></tr>
+        <tr><td>Plausible answers mixing in content not in the graph</td><td>The LLM answered from its own knowledge instead of the results</td><td>State "only from the results" and "say you don't know if empty", and show the results alongside the answer</td></tr>
+        <tr><td>Graph RAG prompts get too long</td><td>Following hub nodes like <code>rdf:type</code> or teams makes the neighborhood explode</td><td>Fix which predicates to follow and cap hops and triple counts</td></tr>
+        <tr><td>Extracted triples pile up and pollute the graph</td><td>Inserting straight into the default graph without validation</td><td>Insert only SHACL-passing triples, into named graphs with provenance</td></tr>
+        <tr><td>Old IRIs linger after fixing a mapping</td><td>Adding new results without rebuilding the graph</td><td>Load by replacing each source's named graph wholesale</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>Self-check</h2>
+    <details class="qa"><summary>Q. What improves when you use an RML mapping instead of a conversion script?</summary><p>Conversion rules like IRI templates and datatypes are declared in one place, the mapping file, so rules drifting between sources and typos become rarer. The mapping is RDF too, which makes versioning and review easy, and the same mapping can build a graph (materialization) or query the database directly (a virtual knowledge graph).</p></details>
+    <details class="qa"><summary>Q. Why is text-to-SPARQL better than 2-hop graph RAG for "everything downstream of payments"?</summary><p>Downstream reaches three steps, but the 2-hop neighborhood doesn't include the third. text-to-SPARQL follows <code>prov:wasDerivedFrom+</code> all the way regardless of the number of steps, so nothing is missed.</p></details>
+    <details class="qa"><summary>Q. Name three things to check before running SPARQL generated by an LLM.</summary><p>Whether the syntax is valid (parsing), whether it's a read query (SELECT/ASK only), and whether it uses only classes and properties in the schema. When running it, apply a result limit and a timeout.</p></details>
+    <details class="qa"><summary>Q. Why keep LLM-extracted triples in their own named graph?</summary><p>So provenance and creation time can be recorded per graph, a bad extraction can be removed as a batch, and answers can distinguish confirmed facts from extracted ones.</p></details>
+
+    <h2>Summary</h2>
+    <div class="summary"><ul>
+      <li>Building the graph with RML/R2RML mappings gathers IRI and type rules in one place, reducing typos and type problems. Virtual knowledge graphs query the source database without copying.</li>
+      <li>LLMs and graphs connect in three directions: translate questions into SPARQL (exact aggregation and paths), have the model read relevant neighbors (explaining context), and extract triples from documents (collecting knowledge).</li>
+      <li>Anything an LLM produces goes through checks: queries through parsing, read-only and schema-name checks; triples through SHACL into named graphs with provenance.</li>
+      <li>The common thread across all of them is the division of labor: facts from the graph, words from the LLM.</li>
+    </ul></div>
+
+    <h3>References</h3>
+    <ul>
+      <li><a href="https://www.w3.org/TR/r2rml/">W3C: R2RML: RDB to RDF Mapping Language</a></li>
+      <li><a href="https://rml.io/">RML (RDF Mapping Language)</a>, <a href="https://w3id.org/rml/portal/">new RML specification portal</a></li>
+      <li><a href="https://github.com/morph-kgc/morph-kgc">Morph-KGC</a>, <a href="https://ontop-vkg.org/">Ontop</a></li>
+      <li><a href="https://arxiv.org/abs/2404.16130">Edge et al., From Local to Global: A Graph RAG Approach to Query-Focused Summarization (2024)</a></li>
+      <li><a href="https://www.w3.org/TR/shacl/">W3C: SHACL</a>, <a href="https://www.w3.org/TR/sparql11-query/">SPARQL 1.1 Query</a></li>
+    </ul>
+
+    <nav class="series-pager" aria-label="Previous and next part">
+      <a href="../rdf-sparql-owl-shacl/"><span>← Part 2</span>Querying, reasoning, validating</a>
+    </nav>
+  </main>
+  <footer class="site-footer">naelog · dev</footer>
+  <script src="../../../assets/edit.js"></script>
+</body>
+</html>

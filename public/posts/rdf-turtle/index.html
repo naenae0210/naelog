@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RDF와 Turtle: 데이터를 세 단어 문장으로 적는 법 · naelog</title>
+  <meta name="description" content=".ttl 파일은 무엇이고 표와 무엇이 다를까요. RDF라는 데이터 모델과 Turtle이라는 문법을 떼어 놓고, 같은 데이터를 네 가지 문법으로 적어 본 뒤 rdflib으로 읽고 SPARQL로 조회합니다." />
+  <!-- 홈 목록에 쓰이는 정보 -->
+  <meta name="post:log" content="dev" />
+  <meta name="post:date" content="2026-12-06" />
+  <meta name="post:series" content="RDF" />
+  <meta name="post:part" content="1" />
+  <meta name="post:category" content="Data" />
+  <meta name="post:tags" content="RDF, Turtle, JSON-LD, rdflib, 지식 그래프" />
+  <link rel="stylesheet" href="../../assets/naedevlog.css" />
+  <link rel="alternate" hreflang="en" href="../../en/posts/rdf-turtle/" />
+  <script src="../../assets/site.js"></script>
+  <style>
+    /* 설명이 긴 표는 칸 안에서 줄바꿈한다 */
+    .table-wrap td:not(.num) { white-space: normal; min-width: 7em; }
+    .table-wrap th { white-space: nowrap; }
+    /* 셀프 체크: 답은 접어 둔다 */
+    details.qa { border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px; margin: 0 0 12px; }
+    details.qa summary { cursor: pointer; font-weight: 600; color: var(--text); }
+    details.qa[open] summary { margin-bottom: 10px; }
+    details.qa p { margin: 0; color: var(--sub); }
+  </style>
+</head>
+<body>
+  <header class="site-header"><div class="inner">
+    <a class="logo" href="../../">naelog</a>
+    <nav class="nav">
+      <a href="../../dev/" aria-current="page">dev</a>
+      <a href="../../book/">book</a>
+      <a href="../../scrap/">scrap</a>
+    </nav>
+  </div></header>
+
+  <main class="wrap">
+    <div class="category">RDF · 1편</div>
+    <h1>RDF와 Turtle: 데이터를 세 단어 문장으로 적는 법</h1>
+    <p class="lead"><code>.ttl</code> 파일을 처음 받으면 표도 아니고 JSON도 아닌 모양에 당황하기 쉽습니다. RDF라는 데이터 모델과 Turtle이라는 문법을 떼어 놓고 보면 생각보다 단순합니다.</p>
+    <div class="post-meta">
+      <span>2026.12.06</span><span class="dot"></span><span>15분</span>
+      <span class="tag">RDF</span><span class="tag">Turtle</span><span class="tag">JSON-LD</span><span class="tag">rdflib</span><span class="tag">지식 그래프</span>
+    </div>
+
+    <nav class="series" aria-label="RDF 시리즈">
+      <div class="series-label">RDF 학습 노트 · 3편</div>
+      <a href="../rdf-turtle/" aria-current="page"><span>1편 · 지금 읽는 중</span>데이터 모델과 직렬화<small>RDF와 Turtle: 데이터를 세 단어 문장으로</small></a>
+      <a href="../rdf-sparql-owl-shacl/"><span>2편</span>조회, 추론, 검증<small>SPARQL, RDFS/OWL, SHACL</small></a>
+      <a href="../rdf-knowledge-graph-llm/"><span>3편</span>지식 그래프와 LLM<small>RML, text-to-SPARQL, GraphRAG</small></a>
+    </nav>
+
+    <p>여러 팀의 데이터셋 정보(이름, 담당 팀, 출처, 어느 데이터셋에서 파생됐는지)를 한곳에 엮는 일을 맡았다고 해 봅시다. 넘겨받은 파일은 <code>catalog.ttl</code>이고, 조회는 SPARQL로 하라고 합니다. 이 파일은 무엇이고, 왜 표가 아니라 이런 모양일까요?</p>
+
+    <div class="callout info"><span class="label">쉽게 말하면 · 메모 카드 더미</span>
+      <p>RDF는 모든 데이터를 <strong>"누가 · 무엇이 · 어떻다"는 세 칸짜리 메모 카드</strong>로 적습니다. "앨리스 · 이름 · Alice", "앨리스 · 안다 · 밥"처럼요. 카드는 출처가 달라도 상관없고, 같은 이름이 적힌 카드끼리는 저절로 이어집니다.</p>
+      <p><strong>Turtle</strong>은 그 카드 더미를 텍스트 파일로 적는 <strong>문법</strong> 하나입니다. RDF와 Turtle은 "표"와 "CSV"의 관계와 같습니다. 같은 표를 CSV로도 엑셀로도 적을 수 있듯이, 같은 RDF를 Turtle, JSON-LD 등 여러 문법으로 적을 수 있고 내용은 같습니다.</p>
+      <p>비유가 틀리는 곳도 있습니다. 메모 카드는 같은 내용을 두 번 쓰면 두 장이지만, RDF는 <strong>같은 문장은 하나로 합쳐지는 집합</strong>입니다. 그리고 카드 한 장에 "이건 2024년에 적었다"를 덧붙이는 식으로 문장 자체에 정보를 붙이려면 별도 장치(named graph 등)가 필요합니다.</p>
+    </div>
+
+    <h2>흩어진 데이터를 합치려 할 때 생기는 일</h2>
+    <p>데이터셋 정보가 세 군데 흩어져 있다고 해 봅시다.</p>
+<pre><code>팀 A의 DB          datasets(id=42, name='주문 로그', owner_id=7)
+팀 B의 스프레드시트   데이터셋 | 담당 | 원천
+                   orders  | 김OO | 주문 DB
+팀 C의 JSON        {"dataset": "order_log", "upstream": ["payments"]}</code></pre>
+    <p>합치려는 순간 문제가 보입니다. 팀 A의 <code>42</code>, 팀 B의 <code>orders</code>, 팀 C의 <code>order_log</code>가 같은 것인지 알 수 없습니다. 식별자가 각 시스템 안에서만 통하기 때문입니다. 열 이름도 <code>owner_id</code>, "담당", 없음으로 제각각이라 합칠 때마다 표 구조를 새로 설계해야 하고, "이 데이터셋은 저것에서 파생됐다" 같은 관계를 하나 더하려면 테이블을 또 만들어야 합니다.</p>
+    <p>RDF는 1990년대 말 W3C(웹 표준 기구)가 웹 문서에 기계가 읽을 수 있는 설명을 붙이려고 만든 모델입니다(지금 널리 쓰는 RDF 1.1은 2014년 표준). 해법은 두 가지였습니다. <strong>모든 대상에 웹 주소 같은 전역 이름을 붙이고</strong>, <strong>모든 사실을 같은 세 칸짜리 모양으로 적습니다</strong>. 그러면 출처가 다른 데이터를 합치는 일이 "문장 목록 두 개를 이어 붙이기"가 되고, 같은 이름은 저절로 같은 대상으로 이어집니다.</p>
+
+    <h2>모든 사실은 세 칸짜리 문장입니다</h2>
+    <p>RDF의 문장 하나를 <strong>트리플</strong>이라고 부르고, 세 칸을 주어, 술어, 목적어라고 합니다.</p>
+<pre><code>주어          술어          목적어
+ex:alice      foaf:name     "Alice"        앨리스의 이름은 Alice다
+ex:alice      foaf:knows    ex:bob         앨리스는 밥을 안다
+ex:bob        rdf:type      foaf:Person    밥은 사람이다</code></pre>
+    <p>주어와 목적어를 점으로, 술어를 화살표로 그리면 그래프가 됩니다. 그래서 트리플의 모음을 <strong>RDF 그래프</strong>라고 부릅니다. 이 글의 예제 전체를 그리면 이렇습니다.</p>
+    <figure class="figure">
+      <svg viewBox="0 0 700 292" role="img" aria-label="예제 RDF 그래프: ex:alice가 foaf:Person, Alice, ex:bob, ex:carol과 연결되고 ex:bob은 이름과 blank node 주소를 가진다" font-family="Pretendard Variable, Pretendard, sans-serif">
+        <!-- 강조 #3182f6 / 보조 #90c2ff / 회색 #b0b8c1 / 박스 fill #fff stroke #e5e8eb / 글씨 #191f28 #4e5968 #8b95a1 -->
+        <g stroke="#b0b8c1" stroke-width="1.5" fill="none">
+          <path d="M160 148 L260 38"/><path d="M160 148 L260 102"/><path d="M160 148 L260 166"/><path d="M160 148 L260 230"/>
+          <path d="M380 160 L460 102"/><path d="M380 172 L484 194"/><path d="M516 196 L580 196"/>
+        </g>
+        <rect x="40" y="130" width="120" height="36" rx="18" fill="#3182f6"/>
+        <text x="100" y="153" fill="#fff" font-size="13" text-anchor="middle" font-weight="700">ex:alice</text>
+        <g font-size="13" text-anchor="middle">
+          <rect x="260" y="20" width="120" height="36" rx="18" fill="#fff" stroke="#d1d6db"/><text x="320" y="43" fill="#191f28">foaf:Person</text>
+          <rect x="260" y="84" width="120" height="36" rx="4" fill="#f2f4f6" stroke="#d1d6db"/><text x="320" y="107" fill="#191f28">"Alice"</text>
+          <rect x="260" y="148" width="120" height="36" rx="18" fill="#fff" stroke="#d1d6db"/><text x="320" y="171" fill="#191f28">ex:bob</text>
+          <rect x="260" y="212" width="120" height="36" rx="18" fill="#fff" stroke="#d1d6db"/><text x="320" y="235" fill="#191f28">ex:carol</text>
+          <rect x="460" y="84" width="110" height="36" rx="4" fill="#f2f4f6" stroke="#d1d6db"/><text x="515" y="107" fill="#191f28">"Bob"@en</text>
+          <circle cx="500" cy="196" r="16" fill="#fff" stroke="#b0b8c1" stroke-dasharray="4 3"/>
+          <rect x="580" y="178" width="90" height="36" rx="4" fill="#f2f4f6" stroke="#d1d6db"/><text x="625" y="201" fill="#191f28">"Seoul"</text>
+        </g>
+        <g font-size="11" fill="#4e5968">
+          <text x="170" y="84">rdf:type</text>
+          <text x="196" y="118">foaf:name</text>
+          <text x="168" y="206">foaf:knows</text>
+          <text x="404" y="122">foaf:name</text>
+          <text x="402" y="206">ex:address</text>
+          <text x="530" y="188">ex:city</text>
+        </g>
+        <g font-size="12" fill="#4e5968">
+          <rect x="40" y="262" width="34" height="18" rx="9" fill="#fff" stroke="#d1d6db"/><text x="82" y="276">IRI (이름 있는 대상)</text>
+          <rect x="220" y="262" width="34" height="18" rx="3" fill="#f2f4f6" stroke="#d1d6db"/><text x="262" y="276">리터럴 (값)</text>
+          <circle cx="388" cy="271" r="9" fill="#fff" stroke="#b0b8c1" stroke-dasharray="4 3"/><text x="404" y="276">blank node (이름 없는 대상)</text>
+        </g>
+      </svg>
+      <figcaption>트리플 하나가 화살표 하나입니다. 값(리터럴)은 화살표의 끝에만 올 수 있습니다.</figcaption>
+    </figure>
+    <p>그림에 세 종류의 점이 있습니다. 둥근 점은 <strong>IRI</strong>(이름 있는 대상), 네모는 <strong>리터럴</strong>(문자열, 숫자 같은 값), 점선 원은 <strong>blank node</strong>(이름 없는 대상)입니다. 셋이 들어갈 수 있는 자리는 정해져 있어서, 술어는 반드시 IRI이고 리터럴은 목적어 자리에만 옵니다.</p>
+
+    <h3>IRI와 prefix: 겹치지 않는 이름</h3>
+    <p>IRI는 <code>https://example.org/alice</code>처럼 웹 주소 모양의 전역 이름입니다(URI에 한글 같은 유니코드를 허용한 것). 주소처럼 생겼지만 <strong>접속되는 주소일 필요는 없습니다</strong>. 자기가 관리하는 도메인을 쓰면 다른 사람의 이름과 겹치지 않기 때문에 이 모양을 씁니다.</p>
+    <p>술어도 IRI입니다. "이름"으로 <code>http://xmlns.com/foaf/0.1/name</code>(FOAF라는 공개 어휘의 name)을 쓰면, 이 IRI를 쓰는 세상의 모든 데이터가 같은 뜻의 "이름"을 쓰는 셈입니다. 이런 공개 술어와 클래스 묶음을 <strong>어휘</strong>라고 부르고, FOAF(사람), Dublin Core(문서 메타데이터), schema.org(웹 전반), DCAT(데이터 카탈로그), SKOS(분류 체계)가 대표적입니다.</p>
+    <p>IRI는 길어서 <strong>prefix</strong>로 줄여 씁니다. <code>@prefix foaf: &lt;http://xmlns.com/foaf/0.1/&gt; .</code>라고 선언하면 <code>foaf:name</code>이 그 긴 IRI를 뜻합니다. prefix는 파일 안에서만 통하는 약칭이라, 다른 파일에서 같은 IRI를 <code>f:name</code>으로 줄여도 같은 술어입니다.</p>
+
+    <h3>리터럴: 글자와 타입의 짝</h3>
+    <p>리터럴은 글자와 데이터 타입의 짝입니다. 같은 <code>"31"</code>이라도 타입이 다르면 다른 값입니다.</p>
+<pre><code>"Alice"                  문자열 (타입을 안 쓰면 xsd:string)
+"31"^^xsd:integer        정수. Turtle에서는 그냥 31 로 줄여 씀
+"2026-12-06"^^xsd:date   날짜
+"밥"@ko                  언어 태그가 붙은 문자열</code></pre>
+    <p>문자열 <code>"31"</code>과 정수 <code>31</code>은 SPARQL에서 같다고 비교되지 않고 정렬도 다르게 됩니다. 언어 태그도 마찬가지라 <code>"Bob"</code>과 <code>"Bob"@en</code>은 다른 값입니다. 실무에서 가장 자주 걸리는 부분입니다.</p>
+
+    <h3>blank node: 이름 붙일 필요가 없는 대상</h3>
+    <p>"밥의 주소는 [도시가 Seoul이고 우편번호가 04524인 무언가]"처럼, 그 자체로 이름 붙일 필요가 없는 대상은 blank node로 둡니다. blank node의 이름(<code>_:b0</code>)은 그 파일 안에서만 의미가 있어서, 다른 파일에서 같은 대상을 가리킬 수 없고 다시 읽으면 이름이 바뀔 수 있습니다. 그래서 나중에 가리키거나 고칠 대상에는 쓰지 않습니다.</p>
+
+    <h2>같은 그래프, 네 가지 문법</h2>
+    <p>그림의 그래프를 Turtle로 적으면 이렇습니다. 트리플은 모두 11개입니다.</p>
+<pre><code>@prefix ex:   &lt;https://example.org/&gt; .
+@prefix foaf: &lt;http://xmlns.com/foaf/0.1/&gt; .
+
+ex:alice a foaf:Person ;
+    foaf:name "Alice" ;
+    foaf:age 31 ;
+    foaf:knows ex:bob , ex:carol .
+
+ex:bob a foaf:Person ;
+    foaf:name "Bob"@en , "밥"@ko ;
+    ex:address [ ex:city "Seoul" ; ex:zip "04524" ] .</code></pre>
+    <p>Turtle 문법은 기호 몇 개가 전부입니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>표기</th><th>뜻</th></tr></thead>
+      <tbody>
+        <tr><td><code>.</code></td><td>문장 끝</td></tr>
+        <tr><td><code>;</code></td><td>주어는 그대로 두고 술어, 목적어만 새로</td></tr>
+        <tr><td><code>,</code></td><td>주어, 술어는 그대로 두고 목적어만 새로</td></tr>
+        <tr><td><code>a</code></td><td><code>rdf:type</code>("~의 한 종류다")의 줄임</td></tr>
+        <tr><td><code>[ ... ]</code></td><td>그 자리에서 blank node를 만들고 속성을 적음</td></tr>
+        <tr><td><code>31</code>, <code>3.14</code>, <code>true</code></td><td>정수, 소수, 참거짓 리터럴의 줄임</td></tr>
+        <tr><td><code>@prefix</code> 또는 <code>PREFIX</code></td><td>prefix 선언. 대문자 형식은 끝에 점을 찍지 않음</td></tr>
+        <tr><td><code>#</code></td><td>주석</td></tr>
+      </tbody>
+    </table></div>
+    <p>같은 그래프를 다른 문법으로 적으면 겉모습이 완전히 달라집니다. <strong>N-Triples</strong>는 줄임 없이 한 줄에 트리플 하나를 적습니다. 11줄 중 앞의 네 줄입니다.</p>
+<pre><code>&lt;https://example.org/alice&gt; &lt;http://www.w3.org/1999/02/22-rdf-syntax-ns#type&gt; &lt;http://xmlns.com/foaf/0.1/Person&gt; .
+&lt;https://example.org/alice&gt; &lt;http://xmlns.com/foaf/0.1/name&gt; "Alice" .
+&lt;https://example.org/alice&gt; &lt;http://xmlns.com/foaf/0.1/age&gt; "31"^^&lt;http://www.w3.org/2001/XMLSchema#integer&gt; .
+&lt;https://example.org/bob&gt; &lt;https://example.org/address&gt; _:b0 .
+...</code></pre>
+    <p>읽기는 힘들지만 줄 하나가 완결된 문장이라 아무 줄에서나 잘라 나눠 처리할 수 있어서, 수억 개 트리플을 덤프하고 적재할 때 씁니다. <strong>JSON-LD</strong>는 같은 그래프를 평범한 JSON처럼 보이게 적습니다.</p>
+<pre><code>{
+  "@context": { "ex": "https://example.org/", "foaf": "http://xmlns.com/foaf/0.1/" },
+  "@graph": [
+    { "@id": "ex:alice", "@type": "foaf:Person",
+      "foaf:name": "Alice", "foaf:age": 31,
+      "foaf:knows": [{ "@id": "ex:bob" }, { "@id": "ex:carol" }] },
+    { "@id": "ex:bob", "@type": "foaf:Person",
+      "foaf:name": [{ "@value": "Bob", "@language": "en" }, { "@value": "밥", "@language": "ko" }],
+      "ex:address": { "ex:city": "Seoul", "ex:zip": "04524" } }
+  ]
+}</code></pre>
+    <p><code>@context</code>가 JSON 키를 IRI로 바꾸는 사전 역할을 하고, <code>@id</code> 없는 중첩 객체는 blank node가 됩니다. 웹 페이지에 schema.org 정보를 넣어 검색 엔진이 읽게 할 때 가장 많이 씁니다. 마지막으로 <strong>RDF/XML</strong>은 RDF의 첫 공식 문법입니다. 같은 내용이 XML 태그로 길게 펼쳐져서, 지금은 오래된 도구나 <code>.owl</code> 온톨로지 파일에서 주로 만납니다.</p>
+<pre><code>&lt;foaf:Person rdf:about="https://example.org/alice"&gt;
+  &lt;foaf:name&gt;Alice&lt;/foaf:name&gt;
+  &lt;foaf:age rdf:datatype="http://www.w3.org/2001/XMLSchema#integer"&gt;31&lt;/foaf:age&gt;
+  &lt;foaf:knows rdf:resource="https://example.org/bob"/&gt;
+  ...</code></pre>
+    <p>네 파일은 생김새가 전혀 다르지만, 파서로 읽으면 <strong>똑같은 11개 트리플</strong>이 나옵니다. 아래에서 코드로 확인합니다.</p>
+
+    <h2>rdflib으로 직접 읽어 보기</h2>
+    <p>Python 3.9 이상, rdflib 7 기준입니다. rdflib 6부터 JSON-LD를 따로 설치하지 않아도 됩니다.</p>
+<pre><code>pip install rdflib</code></pre>
+    <p>Turtle을 읽고, 다른 문법으로 바꿔 쓰고, 다시 읽어서 같은 그래프인지 확인합니다.</p>
+<pre><code>from rdflib import Graph, Literal, Namespace
+from rdflib.compare import isomorphic
+from rdflib.namespace import FOAF, RDF
+
+ttl = """
+@prefix ex:   &lt;https://example.org/&gt; .
+@prefix foaf: &lt;http://xmlns.com/foaf/0.1/&gt; .
+
+ex:alice a foaf:Person ;
+    foaf:name "Alice" ;
+    foaf:age 31 ;
+    foaf:knows ex:bob , ex:carol .
+
+ex:bob a foaf:Person ;
+    foaf:name "Bob"@en , "밥"@ko ;
+    ex:address [ ex:city "Seoul" ; ex:zip "04524" ] .
+"""
+
+g = Graph().parse(data=ttl, format="turtle")
+print(len(g))                                    # 11
+
+print(g.serialize(format="nt"))                  # N-Triples
+print(g.serialize(format="json-ld", indent=2))   # JSON-LD
+print(g.serialize(format="xml"))                 # RDF/XML
+
+g2 = Graph().parse(data=g.serialize(format="json-ld"), format="json-ld")
+print(isomorphic(g, g2))                         # True: blank node 이름이 달라도 같은 그래프</code></pre>
+    <p>이번에는 값의 타입을 보고, 트리플을 더하고, SPARQL로 한 번 조회합니다.</p>
+<pre><code>EX = Namespace("https://example.org/")
+
+age = g.value(subject=EX.alice, predicate=FOAF.age)
+print(age, age.datatype)                         # 31 http://www.w3.org/2001/XMLSchema#integer
+
+g.add((EX.carol, RDF.type, FOAF.Person))
+g.add((EX.carol, FOAF.name, Literal("Carol")))   # 언어 태그 없는 문자열
+
+q = """
+PREFIX foaf: &lt;http://xmlns.com/foaf/0.1/&gt;
+SELECT ?name ?friendName WHERE {
+  ?p foaf:name ?name ;
+     foaf:knows ?f .
+  ?f foaf:name ?friendName .
+  FILTER (lang(?friendName) = "" || lang(?friendName) = "ko")
+}
+"""
+for row in g.query(q):
+    print(row.name, "→", row.friendName)         # Alice → 밥 / Alice → Carol (순서는 다를 수 있음)</code></pre>
+    <p>SPARQL은 트리플 패턴에 변수(<code>?name</code>)를 넣어 그래프에서 맞는 자리를 찾는 언어입니다. 위 패턴 세 줄은 "이름이 ?name인 ?p가 ?f를 알고, ?f의 이름이 ?friendName"이라는 작은 그래프 모양이고, 그 모양에 맞는 자리를 모두 찾습니다. 자세한 문법은 2편에서 다룹니다.</p>
+    <div class="callout warn-box"><span class="label">파싱 오류가 나면</span><p>대부분 문장 끝 <code>.</code>를 빠뜨렸거나, 선언하지 않은 prefix를 썼거나, prefix IRI 끝의 <code>/</code>를 빠뜨린 경우입니다. 오류 메시지의 줄 번호 바로 앞 문장부터 보세요.</p></div>
+
+    <h2>관계형 DB, 속성 그래프와는 무엇이 다른가</h2>
+    <p>같은 데이터를 관계형 DB와 속성 그래프(노드와 관계에 속성을 붙이는 그래프 DB 방식, Neo4j가 대표)로 옮겨 보면 차이가 드러납니다.</p>
+<pre><code>-- 관계형: 다국어 이름, 관계, 주소마다 테이블이 필요
+person(id, age)                      (alice, 31)
+person_name(person_id, name, lang)   (alice, 'Alice', NULL), (bob, 'Bob', 'en'), (bob, '밥', 'ko')
+knows(person_id, friend_id)          (alice, bob), (alice, carol)
+
+// 속성 그래프 (Neo4j Cypher): 관계에도 속성을 바로 붙임
+CREATE (a:Person {id:'alice', name:'Alice', age:31}),
+       (b:Person {id:'bob', name:'Bob'}),
+       (a)-[:KNOWS {since: 2020}]-&gt;(b)</code></pre>
+    <div class="table-wrap"><table>
+      <thead><tr><th>항목</th><th>RDF</th><th>관계형 DB</th><th>속성 그래프</th></tr></thead>
+      <tbody>
+        <tr><td>기본 단위</td><td>트리플</td><td>행</td><td>노드, 관계와 각각의 속성</td></tr>
+        <tr><td>식별자</td><td>전역 IRI</td><td>테이블 안의 기본 키</td><td>DB 안의 ID</td></tr>
+        <tr><td>스키마</td><td>없어도 됨, 공개 어휘로 의미 공유</td><td>먼저 정의해야 함</td><td>대체로 느슨함</td></tr>
+        <tr><td>관계에 속성 붙이기</td><td>별도 장치가 필요 (named graph 등)</td><td>연결 테이블에 열 추가</td><td>바로 가능</td></tr>
+        <tr><td>여러 출처 합치기</td><td>트리플을 합치면 끝, 같은 IRI는 자동 연결</td><td>스키마 매핑 필요</td><td>ID 매핑 필요</td></tr>
+        <tr><td>질의 언어</td><td>SPARQL (W3C 표준)</td><td>SQL</td><td>Cypher, GQL (2024 ISO 표준)</td></tr>
+        <tr><td>주로 쓰는 곳</td><td>Wikidata 같은 공개 지식 그래프, 메타데이터, 바이오·의료 온톨로지</td><td>업무 시스템 대부분</td><td>추천, 사기 탐지, 경로 분석</td></tr>
+      </tbody>
+    </table></div>
+    <p>구조가 안정적이고 트랜잭션이 중요한 업무 데이터는 관계형 DB, 한 조직 안에서 관계를 깊게 따라가는 분석은 속성 그래프, <strong>출처가 다른 데이터를 계속 합치고 외부와 의미를 공유해야 하면</strong> RDF가 맞습니다. RDF 안에서는 손으로 쓰고 Git으로 관리할 파일은 Turtle, 대량 덤프와 적재는 N-Triples(named graph까지 담으려면 N-Quads), 웹과 API는 JSON-LD를 씁니다.</p>
+
+    <h2>데이터셋 메타데이터 그래프에 쓸 때</h2>
+    <p>처음 상황으로 돌아가면, 데이터 카탈로그용 W3C 어휘인 DCAT과 Dublin Core, 출처 추적용 PROV를 써서 이렇게 적을 수 있습니다.</p>
+<pre><code>@prefix dcat:    &lt;http://www.w3.org/ns/dcat#&gt; .
+@prefix dcterms: &lt;http://purl.org/dc/terms/&gt; .
+@prefix prov:    &lt;http://www.w3.org/ns/prov#&gt; .
+@prefix ex:      &lt;https://data.example.org/id/&gt; .
+
+ex:orders a dcat:Dataset ;
+    dcterms:title "주문"@ko , "Orders"@en ;
+    dcterms:publisher ex:commerce ;
+    prov:wasDerivedFrom ex:payments ;
+    dcat:distribution [ a dcat:Distribution ; dcat:accessURL &lt;s3://logs/curated/orders/&gt; ] .</code></pre>
+    <p class="caption">도메인과 경로는 가상입니다.</p>
+    <p>팀 A의 DB, 팀 B의 시트, 팀 C의 JSON을 각각 이 모양의 트리플로 바꾸는 변환기를 만들고, 같은 데이터셋에 같은 IRI를 붙이면 세 출처가 저절로 하나의 그래프가 됩니다. 이때 정해야 할 것입니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>정할 것</th><th>기준</th></tr></thead>
+      <tbody>
+        <tr><td>IRI 규칙</td><td>조직이 관리하는 도메인 아래 <code>/id/dataset/{이름}</code>처럼 안정적인 규칙을 하나 정하고, 한 함수에서만 만들기. DB의 숫자 키를 그대로 넣으면 시스템이 바뀔 때 깨짐</td></tr>
+        <tr><td>어휘</td><td>새 술어를 만들기 전에 DCAT, Dublin Core, PROV, schema.org, SKOS에 있는지 먼저 찾기</td></tr>
+        <tr><td>출처 구분</td><td>팀별 변환 결과를 각각 다른 named graph(이름 붙은 하위 그래프)에 넣으면 "이 트리플은 어디서 왔나"를 알고, 한 출처만 통째로 다시 적재하기도 쉬움</td></tr>
+        <tr><td>저장소</td><td>파일 몇 개면 rdflib으로 충분. 수백만 트리플 이상이거나 여러 사람이 조회하면 트리플 스토어(Apache Jena Fuseki, GraphDB, Virtuoso, Oxigraph, Amazon Neptune 등)</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>자주 하는 실수</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>증상</th><th>원인</th><th>해결</th></tr></thead>
+      <tbody>
+        <tr><td>IRI가 <code>https://example.orgalice</code>처럼 붙어 나옴</td><td>prefix 선언 끝에 <code>/</code>나 <code>#</code>를 빠뜨림</td><td>prefix IRI는 반드시 <code>/</code> 또는 <code>#</code>로 끝내기</td></tr>
+        <tr><td>같은 데이터셋이 그래프에 두 개로 나옴</td><td>http와 https, 끝 슬래시, 대소문자가 섞인 IRI</td><td>IRI 만드는 곳을 한 함수로 모으기</td></tr>
+        <tr><td><code>FILTER(?age &gt; 30)</code>에 아무것도 안 걸림</td><td>나이를 문자열 <code>"31"</code>로 넣음</td><td>숫자, 날짜는 타입 있는 리터럴로</td></tr>
+        <tr><td><code>?x foaf:name "Bob"</code>으로 찾으면 0건</td><td>저장된 값은 <code>"Bob"@en</code>이라 다른 리터럴</td><td><code>FILTER(str(?n) = "Bob")</code>로 비교하거나 언어 태그까지 맞추기</td></tr>
+        <tr><td>다시 적재할 때마다 같은 대상이 늘어남</td><td>가리켜야 할 대상을 blank node로 만들어 적재마다 새 노드가 생김</td><td>가리키거나 고칠 대상은 IRI로, blank node는 값 묶음에만</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>셀프 체크</h2>
+    <details class="qa"><summary>Q. 같은 그래프를 Turtle과 JSON-LD로 각각 저장했다. 두 파일은 같은 데이터인가?</summary><p>파서로 읽은 트리플 집합이 같다면 같은 데이터입니다. 문법은 겉모양일 뿐이고 blank node 이름만 다를 수 있습니다. rdflib의 <code>isomorphic</code>으로 확인할 수 있습니다.</p></details>
+    <details class="qa"><summary>Q. <code>ex:bob foaf:name "Bob"@en , "밥"@ko ; a foaf:Person .</code>은 트리플 몇 개인가?</summary><p>세 개입니다. <code>,</code>로 이름이 둘, <code>;</code>로 <code>rdf:type</code>이 하나 더 붙습니다.</p></details>
+    <details class="qa"><summary>Q. 도시 "Seoul"에 인구를 붙이고 싶다. 어떻게 적어야 하나?</summary><p>리터럴은 주어가 될 수 없으므로 도시를 대상으로 만들어야 합니다. <code>ex:city/seoul</code> 같은 IRI를 만들고, 이름 "Seoul"과 인구를 그 IRI의 속성으로 적습니다.</p></details>
+    <details class="qa"><summary>Q. 세 출처를 합쳤더니 같은 사람이 두 번 나온다. 무엇부터 확인하나?</summary><p>두 출처가 같은 사람에게 같은 IRI를 붙였는지입니다. RDF는 IRI가 다르면 다른 대상으로 봅니다. 철자, http/https, 끝 슬래시를 확인하고, blank node로 만든 것도 합쳐지지 않습니다.</p></details>
+    <details class="qa"><summary>Q. 수억 개 트리플을 적재할 때 Turtle보다 N-Triples가 나은 이유는?</summary><p>N-Triples는 줄 하나가 완결된 트리플이라 파일을 아무 줄에서나 나눠 병렬로 읽을 수 있습니다. Turtle은 앞의 prefix 선언과 <code>;</code>, <code>,</code> 때문에 앞부분을 알아야 뒤를 해석할 수 있습니다.</p></details>
+
+    <h2>정리</h2>
+    <div class="summary"><ul>
+      <li>RDF는 데이터 모델(주어, 술어, 목적어 트리플의 그래프)이고, Turtle은 그것을 적는 문법 하나입니다.</li>
+      <li>대상과 술어에 전역 IRI를 붙이고 모든 사실을 같은 모양으로 적기 때문에, 출처가 다른 데이터를 트리플을 합치는 것만으로 엮을 수 있습니다.</li>
+      <li>목적어에는 IRI, blank node, 리터럴이 오고, 리터럴은 글자와 타입(또는 언어 태그)의 짝입니다.</li>
+      <li>같은 그래프를 Turtle(편집), N-Triples(대량 처리), JSON-LD(웹, API), RDF/XML(레거시)로 적을 수 있고 내용은 같습니다.</li>
+      <li>2편에서는 이 그래프를 SPARQL로 제대로 조회하고, RDFS/OWL로 적지 않은 사실을 추론하고, SHACL로 품질을 검사합니다.</li>
+    </ul></div>
+
+    <h3>용어</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>용어</th><th>뜻</th></tr></thead>
+      <tbody>
+        <tr><td>데이터 모델 / 직렬화 포맷</td><td>데이터를 어떤 모양으로 생각할지(RDF) / 그 모양을 글자나 바이트로 적는 문법(Turtle)</td></tr>
+        <tr><td>트리플</td><td>주어, 술어, 목적어 세 칸짜리 문장</td></tr>
+        <tr><td>IRI / URI / URL</td><td>유니코드를 허용한 식별자 / 식별자 / 그중 실제 위치를 가리키는 것</td></tr>
+        <tr><td>prefix / namespace</td><td>파일 안에서 쓰는 약칭(<code>foaf:</code>) / IRI들이 공유하는 앞부분</td></tr>
+        <tr><td>리터럴</td><td>글자와 데이터 타입(또는 언어 태그)의 짝으로 된 값</td></tr>
+        <tr><td>blank node</td><td>한 그래프 안에서만 의미가 있는 이름 없는 대상. 합칠 때 이어지지 않음</td></tr>
+        <tr><td>어휘</td><td>공개된 술어와 클래스 묶음(FOAF, DCAT, schema.org 등)</td></tr>
+        <tr><td>named graph / 데이터셋</td><td>이름 붙은 하위 그래프 / 그런 그래프 여러 개의 묶음. N-Quads, TriG로 적음</td></tr>
+        <tr><td>속성 그래프</td><td>노드와 관계에 속성을 붙이는 그래프 모델(Neo4j 등)</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>참고 자료</h3>
+    <ul>
+      <li><a href="https://www.w3.org/TR/rdf11-concepts/">W3C: RDF 1.1 Concepts and Abstract Syntax</a></li>
+      <li><a href="https://www.w3.org/TR/turtle/">W3C: RDF 1.1 Turtle</a>, <a href="https://www.w3.org/TR/n-triples/">N-Triples</a>, <a href="https://www.w3.org/TR/json-ld11/">JSON-LD 1.1</a></li>
+      <li><a href="https://rdflib.readthedocs.io/">rdflib 문서</a></li>
+      <li><a href="https://www.w3.org/TR/vocab-dcat-3/">W3C: DCAT Version 3</a></li>
+    </ul>
+    <p class="caption">W3C에서 RDF 1.2(문장에 대한 문장을 적는 triple term 등)가 작업 중입니다. 이 글은 널리 쓰이는 RDF 1.1 기준입니다.</p>
+
+    <nav class="series-pager" aria-label="이전·다음 편">
+      <a class="next" href="../rdf-sparql-owl-shacl/"><span>다음 2편 →</span>조회, 추론, 검증</a>
+    </nav>
+  </main>
+  <footer class="site-footer">naelog · dev</footer>
+  <script src="../../assets/edit.js"></script>
+</body>
+</html>

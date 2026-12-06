@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Arrow and Iceberg: columns in memory, tables over files · naelog</title>
+  <meta name="description" content="Below Parquet sits Arrow, which lays data out in memory for computation; above it sit Iceberg and Delta Lake, which bind thousands of files into one table. What problem each layer solves, with hands-on code." />
+  <!-- 홈 목록에 쓰이는 정보 -->
+  <meta name="post:log" content="dev" />
+  <meta name="post:date" content="2026-12-06" />
+  <meta name="post:series" content="Data Formats" />
+  <meta name="post:part" content="2" />
+  <meta name="post:category" content="Data" />
+  <meta name="post:tags" content="Arrow, Iceberg, Delta Lake, Table formats" />
+  <link rel="stylesheet" href="../../../assets/naedevlog.css" />
+  <link rel="alternate" hreflang="ko" href="../../../posts/data-format-arrow-iceberg/" />
+  <script src="../../../assets/site.js"></script>
+  <style>
+    /* 설명이 긴 표는 칸 안에서 줄바꿈한다 */
+    .table-wrap td:not(.num) { white-space: normal; min-width: 7em; }
+    .table-wrap th { white-space: nowrap; }
+    /* 셀프 체크: 답은 접어 둔다 */
+    details.qa { border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px; margin: 0 0 12px; }
+    details.qa summary { cursor: pointer; font-weight: 600; color: var(--text); }
+    details.qa[open] summary { margin-bottom: 10px; }
+    details.qa p { margin: 0; color: var(--sub); }
+  </style>
+</head>
+<body>
+  <header class="site-header"><div class="inner">
+    <a class="logo" href="../../">naelog</a>
+    <nav class="nav">
+      <a href="../../dev/" aria-current="page">dev</a>
+      <a href="../../book/">book</a>
+      <a href="../../scrap/">scrap</a>
+    </nav>
+  </div></header>
+
+  <main class="wrap">
+    <div class="category">Data Formats · Part 2</div>
+    <h1>Arrow and Iceberg: columns in memory, tables over files</h1>
+    <p class="lead">Parquet is the rule for a single file on disk. Below it sits Arrow, which lays data out in memory for computation; above it sit Iceberg and Delta Lake, which bind thousands of files into one table.</p>
+    <div class="post-meta">
+      <span>2026.12.06</span><span class="dot"></span><span>18 min</span>
+      <span class="tag">Arrow</span><span class="tag">Iceberg</span><span class="tag">Delta Lake</span><span class="tag">Table formats</span>
+    </div>
+
+    <nav class="series" aria-label="Data formats series">
+      <div class="series-label">Data format notes · 3 parts</div>
+      <a href="../data-format-parquet/"><span>Part 1</span>From CSV to Parquet<small>Why Parquet is faster than CSV</small></a>
+      <a href="../data-format-arrow-iceberg/" aria-current="page"><span>Part 2 · reading now</span>Arrow and table formats<small>Columns in memory, tables over files</small></a>
+      <a href="../data-format-ml/"><span>Part 3</span>Training data formats<small>Why Parquet alone isn't enough for training data</small></a>
+    </nav>
+
+    <p><strong>Part 1 recap:</strong> Parquet groups values by column within row groups and reads only the columns and row groups it needs, using statistics in the footer at the end of the file.</p>
+    <p>Part 1 left two questions. <strong>What does Parquet become in memory when you read it?</strong> And <strong>who manages the thousands of Parquet files in an S3 folder as one table?</strong> This part answers them with the two layers below and above Parquet.</p>
+    <figure class="figure">
+      <svg viewBox="0 0 700 236" role="img" aria-label="Layers of a data system: query engine, table format, file format, storage, and the in-memory format Arrow next to the engine" font-family="Pretendard Variable, Pretendard, sans-serif">
+        <!-- 강조 #3182f6 / 보조 #90c2ff / 회색 #b0b8c1 / 박스 fill #fff stroke #e5e8eb / 글씨 #191f28 #4e5968 #8b95a1 -->
+        <rect x="40" y="10" width="360" height="44" rx="8" fill="#fff" stroke="#e5e8eb"/>
+        <text x="56" y="37" fill="#191f28" font-size="14" font-weight="700">Query engine</text>
+        <text x="384" y="37" fill="#8b95a1" font-size="12" text-anchor="end">Spark, Trino, Athena, DuckDB</text>
+        <rect x="40" y="64" width="360" height="44" rx="8" fill="#90c2ff"/>
+        <text x="56" y="91" fill="#191f28" font-size="14" font-weight="700">Table format</text>
+        <text x="384" y="91" fill="#191f28" font-size="12" text-anchor="end">Iceberg, Delta Lake, Hudi</text>
+        <rect x="40" y="118" width="360" height="44" rx="8" fill="#fff" stroke="#e5e8eb"/>
+        <text x="56" y="145" fill="#191f28" font-size="14" font-weight="700">File format</text>
+        <text x="384" y="145" fill="#8b95a1" font-size="12" text-anchor="end">Parquet, ORC, Avro (part 1)</text>
+        <rect x="40" y="172" width="360" height="44" rx="8" fill="#f2f4f6" stroke="#d1d6db"/>
+        <text x="56" y="199" fill="#191f28" font-size="14" font-weight="700">Storage</text>
+        <text x="384" y="199" fill="#8b95a1" font-size="12" text-anchor="end">S3, HDFS, local disk</text>
+
+        <rect x="460" y="10" width="200" height="44" rx="8" fill="#90c2ff"/>
+        <text x="476" y="37" fill="#191f28" font-size="14" font-weight="700">Memory format</text>
+        <text x="646" y="37" fill="#191f28" font-size="12" text-anchor="end">Arrow</text>
+        <path d="M400 32 H460" stroke="#b0b8c1" stroke-width="1.5" fill="none"/>
+        <g font-size="12" fill="#4e5968">
+          <text x="460" y="84">The shape an engine lays data</text>
+          <text x="460" y="100">out in memory to compute on</text>
+          <text x="460" y="140">A table format is a metadata layer</text>
+          <text x="460" y="156">over file formats recording which</text>
+          <text x="460" y="172">files make up the table right now</text>
+        </g>
+      </svg>
+      <figcaption>Parquet is one layer in the middle. This part covers the memory format beside it and the table format above it.</figcaption>
+    </figure>
+
+    <div class="callout info"><span class="label">In plain terms · shipping containers and a holdings ledger</span>
+      <ul>
+        <li><strong>Arrow is a standard shipping container.</strong> When ships, trains and trucks use containers of the same size, cargo is handed over container and all, never repacked. When programs hold in-memory tables in the same shape, data is handed over as is, never converted.</li>
+        <li><strong>A table format is a library's holdings ledger.</strong> However many books sit on the shelves (the S3 folder), only books marked "currently held" in the ledger count, and flipping back through old pages shows what was held in the past.</li>
+      </ul>
+      <p>The analogies break in places. A container physically moves, but handing Arrow data over inside one program <strong>moves nothing; it only passes a location</strong>. And a library removes discarded books from the shelf, while a table format <strong>only strikes them from the ledger and leaves the files in place</strong>. Space is reclaimed only by running a separate cleanup.</p>
+    </div>
+
+    <h2>Arrow: one in-memory shape instead of one per tool</h2>
+    <p>Even one analytics pipeline involves several tools. Results aggregated in Spark go to pandas, get filtered again in DuckDB and fed into a machine learning library. Before Arrow, each tool held tables in memory in its own shape: Spark as Java objects, pandas as NumPy arrays and Python objects. Moving data between tools meant turning one shape into bytes (serialization) and rebuilding objects on the other side (deserialization), and with big data this conversion sometimes took longer than the computation. That is why the old PySpark <code>toPandas()</code> was notoriously slow.</p>
+    <p>Arrow was started in 2016 by developers from pandas, Spark, Impala and other projects. The idea: <strong>fix one byte layout for in-memory tables, independent of language</strong>. If everyone holds data in that shape, no conversion is needed.</p>
+
+    <h3>An array is a few buffers</h3>
+    <p>An Arrow array consists of a few <strong>buffers</strong> (contiguous chunks of bytes). Take the string array <code>["KR", null, "USA"]</code>.</p>
+    <figure class="figure">
+      <svg viewBox="0 0 700 214" role="img" aria-label="The three buffers of an Arrow string array: validity bitmap, offsets, data" font-family="Pretendard Variable, Pretendard, sans-serif">
+        <!-- 강조 #3182f6 / 보조 #90c2ff / 회색 #b0b8c1 / 박스 fill #fff stroke #e5e8eb / 글씨 #191f28 #4e5968 #8b95a1 -->
+        <text x="20" y="22" fill="#191f28" font-size="13" font-weight="700">Values</text>
+        <g font-size="13" text-anchor="middle">
+          <rect x="20" y="32" width="70" height="32" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="55" y="53" fill="#191f28">"KR"</text>
+          <rect x="20" y="68" width="70" height="32" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="55" y="89" fill="#8b95a1">null</text>
+          <rect x="20" y="104" width="70" height="32" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="55" y="125" fill="#191f28">"USA"</text>
+        </g>
+
+        <g font-size="12" fill="#4e5968">
+          <text x="140" y="44" font-weight="700" fill="#191f28">validity</text>
+          <text x="140" y="104" font-weight="700" fill="#191f28">offsets</text>
+          <text x="140" y="164" font-weight="700" fill="#191f28">data</text>
+        </g>
+        <g font-size="13" text-anchor="middle">
+          <rect x="220" y="26" width="40" height="30" rx="4" fill="#fff" stroke="#e5e8eb"/><text x="240" y="46" fill="#4e5968">1</text>
+          <rect x="264" y="26" width="40" height="30" rx="4" fill="#fff" stroke="#e5e8eb"/><text x="284" y="46" fill="#4e5968">0</text>
+          <rect x="308" y="26" width="40" height="30" rx="4" fill="#fff" stroke="#e5e8eb"/><text x="328" y="46" fill="#4e5968">1</text>
+
+          <rect x="220" y="86" width="40" height="30" rx="4" fill="#3182f6"/><text x="240" y="106" fill="#fff">0</text>
+          <rect x="264" y="86" width="40" height="30" rx="4" fill="#3182f6"/><text x="284" y="106" fill="#fff">2</text>
+          <rect x="308" y="86" width="40" height="30" rx="4" fill="#3182f6"/><text x="328" y="106" fill="#fff">2</text>
+          <rect x="352" y="86" width="40" height="30" rx="4" fill="#3182f6"/><text x="372" y="106" fill="#fff">5</text>
+
+          <rect x="220" y="146" width="40" height="30" rx="4" fill="#fff" stroke="#e5e8eb"/><text x="240" y="166" fill="#4e5968">K</text>
+          <rect x="264" y="146" width="40" height="30" rx="4" fill="#fff" stroke="#e5e8eb"/><text x="284" y="166" fill="#4e5968">R</text>
+          <rect x="308" y="146" width="40" height="30" rx="4" fill="#fff" stroke="#e5e8eb"/><text x="328" y="166" fill="#4e5968">U</text>
+          <rect x="352" y="146" width="40" height="30" rx="4" fill="#fff" stroke="#e5e8eb"/><text x="372" y="166" fill="#4e5968">S</text>
+          <rect x="396" y="146" width="40" height="30" rx="4" fill="#fff" stroke="#e5e8eb"/><text x="416" y="166" fill="#4e5968">A</text>
+        </g>
+        <g font-size="12" fill="#8b95a1">
+          <text x="140" y="60">1 bit per value</text>
+          <text x="140" y="120">n+1 integers</text>
+          <text x="140" y="180">bytes back to back</text>
+        </g>
+        <g font-size="12" fill="#4e5968">
+          <text x="456" y="46">1 = present, 0 = null</text>
+          <text x="456" y="98">value i = data[offsets[i] :</text>
+          <text x="456" y="114">offsets[i+1]]</text>
+          <text x="456" y="166">"USA" = data[2:5]</text>
+          <text x="456" y="200" fill="#8b95a1">a null slot has length 0 (2 → 2)</text>
+        </g>
+      </svg>
+      <figcaption>Getting the third value doesn't require scanning the ones before it. Two offsets give its position.</figcaption>
+    </figure>
+    <p><strong>validity</strong> marks null with one bit per value. Unlike older pandas, which marked nulls in numeric columns as NaN, every type represents null the same way. <strong>offsets</strong> are the start and end positions of variable-length values like strings, and <strong>data</strong> holds the actual bytes packed back to back. Fixed-width types like int64 need no offsets, just one value buffer, and value i sits at byte <code>i × 8</code>.</p>
+    <p>The units that group arrays are defined too. Equal-length column arrays plus a schema make a <strong>RecordBatch</strong>, and several RecordBatches viewed as one table make a <strong>Table</strong>.</p>
+
+    <h3>Handing it over as is: zero-copy</h3>
+    <p>Values of the same type sitting contiguously suit CPU caches and vector instructions, and the position of value i is a calculation away. But Arrow's real strength is that <strong>this exact byte layout is what gets written to files, sent over the network and shared with other libraries</strong>. The receiver uses the buffers directly by their location, with nothing to parse. This is called <strong>zero-copy</strong>.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Handing to</th><th>Mechanism</th><th>How</th></tr></thead>
+      <tbody>
+        <tr><td>Another library in the same process</td><td>C Data Interface</td><td>Passes a small struct holding only buffer addresses. Used between pyarrow, DuckDB and Polars</td></tr>
+        <tr><td>A file</td><td>Arrow IPC file (Feather v2)</td><td>Writes the in-memory layout to a file as is. An uncompressed file opened via memory map (an OS feature that opens a file as if it were memory) needs no read-time conversion</td></tr>
+        <tr><td>The network</td><td>Arrow Flight</td><td>Sends whole RecordBatches over gRPC. No step turning rows into JSON</td></tr>
+      </tbody>
+    </table></div>
+    <p>Over the network the bytes really do have to be sent, so strictly speaking it's "copy without conversion" rather than zero-copy. This also settles the relationship with Parquet. <strong>Parquet is the encoded, compressed shape for keeping data small on disk</strong>; <strong>Arrow is the unpacked shape for computing on directly in memory</strong>. When pyarrow reads Parquet, it unpacks it into Arrow.</p>
+
+    <h2>Table formats: the ledger is the table, not the folder</h2>
+    <p>In the part 1 pipeline, a table was really a <strong>folder</strong>. The files under <code>s3://logs/curated/</code> were the table's data, and the catalog (Hive Metastore or AWS Glue) only remembered "this table is this folder, and its partitions are these subfolders". This is called a Hive-style table, and it hits limits quickly as data and writers grow.</p>
+    <ul>
+      <li><strong>Writes in progress are visible.</strong> If a query runs while a job writes 100 files, it sees 50, and a failed job leaves half-written files behind.</li>
+      <li><strong>Listing files is slow.</strong> Every query asks S3 for a folder listing, and with hundreds of thousands of files the listing alone takes a long time.</li>
+      <li><strong>Changing one row is hard.</strong> A single personal data deletion request means rewriting a whole partition.</li>
+      <li><strong>Schema changes are risky.</strong> Rename a column and it may fail to line up with old files, quietly producing nulls.</li>
+      <li><strong>There's no going back.</strong> Data you accidentally overwrote yesterday can't be seen again.</li>
+    </ul>
+    <p>Netflix built Iceberg in 2017 (an Apache top-level project in 2020), and Databricks released Delta Lake in 2019. Hudi, built at Uber (2016), solves the same problem. All three share one idea: <strong>change "table = every file in the folder" into "table = the list of files the metadata points to"</strong>.</p>
+
+    <h3>Iceberg records it as a metadata tree</h3>
+    <figure class="figure">
+      <svg viewBox="0 0 700 262" role="img" aria-label="Iceberg metadata structure: catalog, metadata.json, manifest list, manifest, data file" font-family="Pretendard Variable, Pretendard, sans-serif">
+        <!-- 강조 #3182f6 / 보조 #90c2ff / 회색 #b0b8c1 / 박스 fill #fff stroke #e5e8eb / 글씨 #191f28 #4e5968 #8b95a1 -->
+        <g font-size="12" fill="#8b95a1" text-anchor="middle">
+          <text x="70" y="18">catalog</text><text x="200" y="18">metadata file</text><text x="340" y="18">manifest list</text><text x="480" y="18">manifest</text><text x="615" y="18">data file</text>
+        </g>
+        <rect x="20" y="104" width="100" height="40" rx="6" fill="#fff" stroke="#e5e8eb"/>
+        <text x="70" y="122" fill="#191f28" font-size="12" text-anchor="middle" font-weight="700">logs.events</text>
+        <text x="70" y="137" fill="#8b95a1" font-size="11" text-anchor="middle">current = v3</text>
+
+        <rect x="150" y="40" width="100" height="40" rx="6" fill="#fff" stroke="#e5e8eb"/>
+        <text x="200" y="64" fill="#8b95a1" font-size="12" text-anchor="middle">v2.metadata.json</text>
+        <rect x="150" y="104" width="100" height="40" rx="6" fill="#3182f6"/>
+        <text x="200" y="128" fill="#fff" font-size="12" text-anchor="middle">v3.metadata.json</text>
+
+        <rect x="290" y="40" width="100" height="40" rx="6" fill="#fff" stroke="#e5e8eb"/>
+        <text x="340" y="58" fill="#8b95a1" font-size="12" text-anchor="middle">snap-1</text><text x="340" y="72" fill="#8b95a1" font-size="11" text-anchor="middle">(old snapshot)</text>
+        <rect x="290" y="104" width="100" height="40" rx="6" fill="#fff" stroke="#d1d6db"/>
+        <text x="340" y="122" fill="#191f28" font-size="12" text-anchor="middle">snap-2</text><text x="340" y="137" fill="#4e5968" font-size="11" text-anchor="middle">(current)</text>
+
+        <rect x="430" y="76" width="100" height="36" rx="6" fill="#fff" stroke="#d1d6db"/><text x="480" y="99" fill="#4e5968" font-size="12" text-anchor="middle">manifest A</text>
+        <rect x="430" y="140" width="100" height="36" rx="6" fill="#fff" stroke="#d1d6db"/><text x="480" y="163" fill="#4e5968" font-size="12" text-anchor="middle">manifest B</text>
+
+        <g font-size="11" text-anchor="middle">
+          <rect x="570" y="48" width="90" height="28" rx="5" fill="#f2f4f6" stroke="#d1d6db"/><text x="615" y="66" fill="#4e5968">a.parquet</text>
+          <rect x="570" y="84" width="90" height="28" rx="5" fill="#f2f4f6" stroke="#d1d6db"/><text x="615" y="102" fill="#4e5968">b.parquet</text>
+          <rect x="570" y="132" width="90" height="28" rx="5" fill="#f2f4f6" stroke="#d1d6db"/><text x="615" y="150" fill="#4e5968">c.parquet</text>
+          <rect x="570" y="168" width="90" height="28" rx="5" fill="#f2f4f6" stroke="#d1d6db"/><text x="615" y="186" fill="#4e5968">d.parquet</text>
+        </g>
+        <g stroke="#b0b8c1" stroke-width="1.5" fill="none">
+          <path d="M120 124 H150"/>
+          <path d="M250 60 H290"/>
+          <path d="M250 124 H290"/>
+          <path d="M390 124 L430 94"/><path d="M390 124 L430 158"/>
+          <path d="M390 60 L430 94"/>
+          <path d="M530 94 L570 62"/><path d="M530 94 L570 98"/>
+          <path d="M530 158 L570 146"/><path d="M530 158 L570 182"/>
+        </g>
+        <g font-size="12" fill="#4e5968">
+          <text x="20" y="222">Commit = write a new metadata file and flip the catalog's "current" pointer in one step.</text>
+          <text x="20" y="242">Old snapshots stay, sharing manifests, so you can read past states (time travel).</text>
+        </g>
+      </svg>
+      <figcaption>The real contents of the table are not a folder but a tree starting from the metadata file the catalog points to.</figcaption>
+    </figure>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Layer</th><th>What it records</th></tr></thead>
+      <tbody>
+        <tr><td>Catalog</td><td>The table name and one pointer to the "current metadata file". Hive Metastore, AWS Glue, a REST catalog, local SQLite and so on</td></tr>
+        <tr><td>Metadata file (JSON)</td><td>Schema (a unique ID per column), partition rules, the snapshot list, the current snapshot. A new file on every change</td></tr>
+        <tr><td>Manifest list</td><td>The manifests that make up one snapshot. One per snapshot</td></tr>
+        <tr><td>Manifest (Avro)</td><td>A list of data files with each file's partition values, row count and per-column min/max</td></tr>
+      </tbody>
+    </table></div>
+    <p>Engines pick the files they need by reading manifests, not by listing S3 folders. A write goes in three steps.</p>
+    <ol>
+      <li>Write new data as new Parquet files. At this point nobody can see them yet.</li>
+      <li>Write a manifest for the new files, a manifest list, and a metadata file containing the new snapshot.</li>
+      <li>Ask the catalog to "switch to v3 if current is still v2". If someone else committed first, this fails and the writer retries on top of the latest state (optimistic concurrency control).</li>
+    </ol>
+    <p>So readers always see one complete snapshot. Even deletes and updates leave the original files alone and record "this file is out" in a new snapshot, so old snapshots can be read as they were (time travel). Columns are tracked by unique ID rather than name, so renames line up safely with old files, and partition rules (like <code>days(ts)</code>) live in metadata, so users just write <code>WHERE ts &gt; ...</code> and the engine prunes partitions itself (hidden partitioning).</p>
+
+    <h3>Delta Lake records it as a commit log</h3>
+    <p>Instead of a tree, Delta Lake uses a <strong>numbered commit log</strong>. Inside the table folder, <code>_delta_log/</code> accumulates one JSON file per commit, like <code>00000000000000000000.json</code> and <code>…01.json</code>, each recording "add this file" and "remove this file". Replaying the log from the start yields the current file list, and to keep the log from growing long, the state is summarized into a Parquet checkpoint every so many commits (10 by default). A commit gets its atomicity from "whoever creates the next-numbered file first wins". On storage like S3, which historically didn't guarantee "create only if absent", a separate lock or the recently added conditional writes are used, and support depends on library version and configuration.</p>
+
+    <h2>Hands-on</h2>
+    <p>Python 3.9 or later. <code>deltalake</code> and <code>pyiceberg</code> change quickly and method names can differ slightly between versions, so the examples follow each project's official docs. Run the blocks below in order in one session.</p>
+<pre><code>pip install pyarrow pandas numpy duckdb deltalake "pyiceberg[sql-sqlite,pyarrow]"</code></pre>
+
+    <h3>Open Arrow buffers and hand them to another engine</h3>
+<pre><code>import numpy as np
+import pyarrow as pa
+import duckdb
+
+# check the three buffers from the figure
+arr = pa.array(["KR", None, "USA"])
+validity, offsets, data = arr.buffers()
+print(bin(validity.to_pybytes()[0] &amp; 0b111))               # 0b101: from the low bit, 1, 0, 1
+offs = np.frombuffer(offsets, dtype=np.int32)[: len(arr) + 1]
+print(offs, data.to_pybytes()[: offs[-1]])                 # [0 2 2 5] b'KRUSA'
+
+# query a small log table with DuckDB directly: it scans Arrow tables by Python variable name
+logs = pa.table({
+    "country":    ["KR", "US", "KR", "JP", "KR", "KR"],
+    "status":     [200, 500, 200, 200, 404, 200],
+    "latency_ms": [120, 830, 95, 140, 60, 110],
+})
+duckdb.sql("SELECT country, avg(latency_ms) AS avg_ms FROM logs GROUP BY country").show()
+
+# write an IPC file and open it via memory map: no read-time conversion
+import pyarrow.feather as feather
+feather.write_feather(logs, "logs.arrow", compression="uncompressed")
+with pa.memory_map("logs.arrow", "r") as source:
+    t = pa.ipc.open_file(source).read_all()
+print(t.schema)</code></pre>
+
+    <h3>Delta Lake: old versions survive an overwrite</h3>
+<pre><code>import os
+from deltalake import DeltaTable, write_deltalake
+
+write_deltalake("events", pa.table({"id": [1, 2, 3], "country": ["KR", "US", "KR"]}))   # version 0
+write_deltalake("events", pa.table({"id": [4], "country": ["JP"]}), mode="append")       # version 1
+write_deltalake("events", pa.table({"id": [9], "country": ["KR"]}), mode="overwrite")    # version 2
+
+dt = DeltaTable("events")
+print(dt.version(), dt.to_pyarrow_table().num_rows)                  # 2 1
+print(DeltaTable("events", version=1).to_pyarrow_table().num_rows)   # 4  (past state)
+print(sorted(os.listdir("events/_delta_log")))                       # three commit JSON files
+print(len([f for f in os.listdir("events") if f.endswith(".parquet")]))   # 3</code></pre>
+    <p>The table now has 1 row, yet the folder holds 3 Parquet files. The overwrite didn't delete old files; it only wrote <code>remove</code> entries to the log, which is why version 1 can still be read. Put the other way around, reading this folder's Parquet files directly mixes deleted data back in.</p>
+
+    <h3>Iceberg: snapshots and renaming</h3>
+<pre><code>from pyiceberg.catalog.sql import SqlCatalog
+
+wh = os.path.abspath("warehouse")
+os.makedirs(wh, exist_ok=True)
+catalog = SqlCatalog("local", uri=f"sqlite:///{wh}/catalog.db", warehouse=f"file://{wh}")
+catalog.create_namespace("logs")
+
+tbl = catalog.create_table("logs.events", schema=logs.schema)
+tbl.append(logs)                  # snapshot 1
+tbl.append(logs.slice(0, 2))      # snapshot 2
+
+first = tbl.metadata.snapshots[0].snapshot_id
+print(tbl.scan(snapshot_id=first).to_arrow().num_rows)   # 6 (as of the first snapshot)
+print(tbl.scan().to_arrow().num_rows)                    # 8 (current)
+
+with tbl.update_schema() as u:                           # rename only; data files untouched
+    u.rename_column("country", "country_code")
+print(tbl.schema())</code></pre>
+    <p>Open <code>warehouse/logs/events/metadata/</code> and you'll find one more <code>*.metadata.json</code> per commit, plus manifest lists (<code>snap-*.avro</code>) and manifest files. The tree in the figure exists as real files.</p>
+
+    <h2>What to use when</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>In-memory representation</th><th>null</th><th>Strings</th><th>Handing to other tools</th><th>Use</th></tr></thead>
+      <tbody>
+        <tr><td>Python objects (dicts, lists)</td><td>None</td><td>One object each</td><td>Needs serialization</td><td>Small data, app code</td></tr>
+        <tr><td>NumPy, older pandas</td><td>Varies by type (NaN, None)</td><td>Array of Python objects</td><td>Only within Python</td><td>Numeric computing</td></tr>
+        <tr><td>Arrow</td><td>Common bitmap for every type</td><td>Offsets + contiguous bytes</td><td>No conversion</td><td>Exchange between engines, DuckDB, Polars</td></tr>
+      </tbody>
+    </table></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Table format</th><th>How it records</th><th>Strengths</th><th>Typical use</th></tr></thead>
+      <tbody>
+        <tr><td>Hive-style folder</td><td>Folders + partition list in the catalog</td><td>Simple, readable anywhere</td><td>Older data lakes, small datasets</td></tr>
+        <tr><td>Apache Iceberg</td><td>Metadata file → manifest list → manifest</td><td>Not tied to one engine, easy partition and schema changes</td><td>Where several engines share the same table</td></tr>
+        <tr><td>Delta Lake</td><td><code>_delta_log/</code> commit log + checkpoints</td><td>Tight with Spark and Databricks, simple structure</td><td>Databricks-centered platforms</td></tr>
+        <tr><td>Apache Hudi</td><td>Timeline + choice of write mode</td><td>Frequent upserts, applying database changes</td><td>Continuously ingesting database changes</td></tr>
+      </tbody>
+    </table></div>
+    <p class="caption">What each engine supports (read only, or also writes and deletes) changes quickly between versions. Check the docs for your engine version before choosing.</p>
+    <p>In short: data kept on disk long term goes in Parquet; data handed between processes or computed on in memory is Arrow. For table formats, a small folder one person only appends to is fine as Hive-style; if several engines share it (writing with Spark, reading with Trino, Athena, DuckDB), look at Iceberg; if you're centered on Databricks, Delta Lake; if you must apply database changes minute by minute, Hudi first.</p>
+
+    <h2>On top of the part 1 pipeline</h2>
+<pre><code>app → raw JSON Lines (s3://logs/raw/)
+    → Spark appends to the Iceberg table logs.events
+         data files: Parquet (zstd), partition rule: days(ts), catalog: Glue
+    → Athena / Trino: SELECT ... FROM logs.events WHERE ts &gt; ...
+    → Python analysis: pyiceberg, DuckDB receive Arrow and pass to pandas, Polars</code></pre>
+    <p>In Spark SQL (3.3 or later), reading the past and changing individual rows take one statement each. Both Iceberg and Delta support this syntax.</p>
+<pre><code>SELECT count(*) FROM logs.events TIMESTAMP AS OF '2026-12-05 00:00:00';
+
+MERGE INTO logs.users t
+USING updates u ON t.user_id = u.user_id
+WHEN MATCHED THEN UPDATE SET *
+WHEN NOT MATCHED THEN INSERT *;</code></pre>
+    <p>Four new decisions come with it.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Decision</th><th>Guideline</th></tr></thead>
+      <tbody>
+        <tr><td>Table format and catalog</td><td>List the engines that will read and write first, then pick a combination where all of them support writes. A catalog is a hassle to change once chosen</td></tr>
+        <tr><td>Maintenance schedule</td><td>Regularly compact small files (Iceberg <code>rewrite_data_files</code>, Delta <code>OPTIMIZE</code>) and expire old snapshots (<code>expire_snapshots</code>, <code>VACUUM</code>). The retention period is how far back you can go; Delta VACUUM's default retention is 7 days</td></tr>
+        <tr><td>Update strategy</td><td>Rewriting files on update (Copy-on-Write) makes reads fast and writes slow. Writing only delete markers and merging at read time (Merge-on-Read) does the opposite. With frequent updates, choose the latter and compact often</td></tr>
+        <tr><td>Python path</td><td>Carrying Parquet → Arrow → DuckDB, Polars or Arrow-backed pandas cuts intermediate conversions. In PySpark, enabling <code>spark.sql.execution.arrow.pyspark.enabled</code> makes <code>toPandas()</code> hand data over via Arrow</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>Common mistakes</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Symptom</th><th>Cause</th><th>Fix</th></tr></thead>
+      <tbody>
+        <tr><td>Deleted data reappears in analysis results</td><td>Reading the table folder's Parquet files directly, including files struck from the ledger</td><td>Always read through the table format library or an engine</td></tr>
+        <tr><td>S3 cost grows faster than the data</td><td>Old snapshots and overwritten files are never removed</td><td>Schedule snapshot expiry and VACUUM per retention policy</td></tr>
+        <tr><td>After VACUUM, a long-running query fails with "file not found"</td><td>Retention too short, deleting files of a snapshot still being read</td><td>Keep retention longer than your longest query and rollback needs</td></tr>
+        <tr><td>Queries get slower after streaming appends</td><td>Committing every few seconds explodes small files and metadata</td><td>Commit less often and compact regularly</td></tr>
+        <tr><td>Memory doubles when turning an Arrow table into pandas</td><td><code>to_pandas()</code> copies strings and more into Python objects</td><td>Convert only needed columns, use <code>types_mapper=pd.ArrowDtype</code>, or process in DuckDB or Polars</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>Self-check</h2>
+    <details class="qa"><summary>Q. What are the offsets of the Arrow string array ["a", "bc", null, "def"]?</summary><p>[0, 1, 3, 3, 6]. Four values mean five offsets, and the null slot has length 0, so it goes from 3 to 3. The data buffer is b"abcdef".</p></details>
+    <details class="qa"><summary>Q. Parquet and Arrow are both columnar. Why do we need both?</summary><p>They serve different purposes. Parquet is the encoded, compressed shape for keeping data small on disk, so it must be unpacked to read; Arrow is the unpacked shape for computing in memory, bigger but usable directly. Usually you store as Parquet and unpack into Arrow to compute.</p></details>
+    <details class="qa"><summary>Q. Why are in-progress writes visible in a Hive-style table, and how does Iceberg prevent it?</summary><p>In Hive style, the files in the folder are the table, so they appear as they're created. Iceberg writes all new files first, then a new metadata file, then flips the catalog pointer in one step, so readers see one complete snapshot, either before or after.</p></details>
+    <details class="qa"><summary>Q. You overwrote a Delta table but S3 usage didn't shrink. Why?</summary><p>An overwrite only marks old files as removed in the log; it doesn't delete them. They're kept for time travel, and only VACUUM deletes files past the retention period.</p></details>
+    <details class="qa"><summary>Q. Why doesn't renaming a column in Iceberg require rewriting old Parquet files?</summary><p>Iceberg tracks columns by unique IDs in the schema, not by name, and those IDs are written into the data files. The name is just a label in the metadata, so after a rename the ID still links precisely to the column in old files.</p></details>
+
+    <h2>Summary</h2>
+    <div class="summary"><ul>
+      <li>Arrow is a language-independent standard for the in-memory column layout (validity bitmap, offsets, data buffers), and data moves between tools that share it without conversion.</li>
+      <li>Parquet is for disk (encoded, compressed) and Arrow is for memory (ready to compute); reading Parquet usually means unpacking it into Arrow.</li>
+      <li>A table format treats "the list of files the metadata points to" as the table, not "every file in the folder".</li>
+      <li>That's why in-progress writes are invisible, the past can be read, schemas can change safely and files are found without listing folders.</li>
+      <li>In return, you run maintenance (compaction, snapshot expiry) yourself, and you must not read the table folder's files directly.</li>
+      <li>Going further, look at vectorized execution engines that compute on Arrow batches thousands of rows at a time (part 3 touches on this), and at catalogs that manage table names and permissions (Iceberg REST, Unity Catalog).</li>
+    </ul></div>
+
+    <h3>Glossary</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Term</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Serialization</td><td>Turning in-memory objects into bytes for a file or the network</td></tr>
+        <tr><td>RecordBatch / Table</td><td>Equal-length Arrow column arrays plus a schema / several of those joined as one table</td></tr>
+        <tr><td>Zero-copy</td><td>Using data directly by passing buffer locations, without moving or converting it</td></tr>
+        <tr><td>Arrow IPC / Feather / Flight</td><td>The spec for writing Arrow data as bytes / its file form / the protocol for sending it over the network</td></tr>
+        <tr><td>File format / table format</td><td>Byte layout inside one file (Parquet) / the record of which files currently make up the table (Iceberg)</td></tr>
+        <tr><td>Catalog</td><td>Table name → current metadata file location. Schema and file lists live in metadata on storage</td></tr>
+        <tr><td>Snapshot / time travel</td><td>The full state of the table at one point / reading that past state as it was</td></tr>
+        <tr><td>Copy-on-Write / Merge-on-Read</td><td>Rewrite files on update / write only delete markers and merge at read time</td></tr>
+        <tr><td>Lakehouse</td><td>Putting a table format on a data lake to get warehouse-like transactions and SQL management. Its scope varies by who you ask</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>References</h3>
+    <ul>
+      <li><a href="https://arrow.apache.org/docs/format/Columnar.html">Apache Arrow: Columnar Format</a></li>
+      <li><a href="https://arrow.apache.org/docs/python/ipc.html">pyarrow: Streaming, Serialization, and IPC</a></li>
+      <li><a href="https://iceberg.apache.org/spec/">Apache Iceberg: Table Spec</a>, <a href="https://py.iceberg.apache.org/">PyIceberg</a></li>
+      <li><a href="https://github.com/delta-io/delta/blob/master/PROTOCOL.md">Delta Lake Transaction Log Protocol</a>, <a href="https://delta-io.github.io/delta-rs/">delta-rs</a></li>
+      <li><a href="https://hudi.apache.org/docs/overview">Apache Hudi: Overview</a></li>
+    </ul>
+
+    <nav class="series-pager" aria-label="Previous and next part">
+      <a href="../data-format-parquet/"><span>← Part 1</span>From CSV to Parquet</a>
+      <a class="next" href="../data-format-ml/"><span>Part 3 →</span>Training data formats</a>
+    </nav>
+  </main>
+  <footer class="site-footer">naelog · dev</footer>
+  <script src="../../../assets/edit.js"></script>
+</body>
+</html>

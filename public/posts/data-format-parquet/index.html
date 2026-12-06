@@ -1,0 +1,409 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Parquet은 왜 CSV보다 빠를까: 열로 저장하는 파일 포맷 · naelog</title>
+  <meta name="description" content="같은 로그를 CSV로 두면 쿼리마다 파일 전체를 읽고, Parquet으로 두면 필요한 부분만 읽습니다. 그 차이를 바이트가 놓이는 순서부터 row group, footer, predicate pushdown까지 pyarrow로 직접 열어 보며 확인합니다." />
+  <!-- 홈 목록에 쓰이는 정보 -->
+  <meta name="post:log" content="dev" />
+  <meta name="post:date" content="2026-12-06" />
+  <meta name="post:series" content="데이터 포맷" />
+  <meta name="post:part" content="1" />
+  <meta name="post:category" content="Data" />
+  <meta name="post:tags" content="Parquet, 파일 포맷, pyarrow, 데이터 레이크" />
+  <link rel="stylesheet" href="../../assets/naedevlog.css" />
+  <link rel="alternate" hreflang="en" href="../../en/posts/data-format-parquet/" />
+  <script src="../../assets/site.js"></script>
+  <style>
+    /* 설명이 긴 표는 칸 안에서 줄바꿈한다 */
+    .table-wrap td:not(.num) { white-space: normal; min-width: 7em; }
+    .table-wrap th { white-space: nowrap; }
+    /* 셀프 체크: 답은 접어 둔다 */
+    details.qa { border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px; margin: 0 0 12px; }
+    details.qa summary { cursor: pointer; font-weight: 600; color: var(--text); }
+    details.qa[open] summary { margin-bottom: 10px; }
+    details.qa p { margin: 0; color: var(--sub); }
+  </style>
+</head>
+<body>
+  <header class="site-header"><div class="inner">
+    <a class="logo" href="../../">naelog</a>
+    <nav class="nav">
+      <a href="../../dev/" aria-current="page">dev</a>
+      <a href="../../book/">book</a>
+      <a href="../../scrap/">scrap</a>
+    </nav>
+  </div></header>
+
+  <main class="wrap">
+    <div class="category">데이터 포맷 · 1편</div>
+    <h1>Parquet은 왜 CSV보다 빠를까: 열로 저장하는 파일 포맷</h1>
+    <p class="lead">같은 로그를 CSV로 두면 쿼리마다 파일 전체를 읽고, Parquet으로 두면 필요한 부분만 골라 읽습니다. 그 차이는 디스크 위에서 바이트가 놓이는 순서에서 나옵니다. 파일을 직접 열어 보며 확인합니다.</p>
+    <div class="post-meta">
+      <span>2026.12.06</span><span class="dot"></span><span>16분</span>
+      <span class="tag">Parquet</span><span class="tag">파일 포맷</span><span class="tag">pyarrow</span><span class="tag">데이터 레이크</span>
+    </div>
+
+    <nav class="series" aria-label="데이터 포맷 시리즈">
+      <div class="series-label">데이터 포맷 학습 노트 · 3편</div>
+      <a href="../data-format-parquet/" aria-current="page"><span>1편 · 지금 읽는 중</span>CSV에서 Parquet까지<small>Parquet은 왜 CSV보다 빠를까</small></a>
+      <a href="../data-format-arrow-iceberg/"><span>2편</span>Arrow와 테이블 포맷<small>메모리 위의 열, 파일 위의 테이블</small></a>
+      <a href="../data-format-ml/"><span>3편</span>학습 데이터 포맷<small>학습 데이터는 왜 Parquet만으로 부족할까</small></a>
+    </nav>
+
+    <p>서비스 로그가 S3(AWS의 오브젝트 스토리지)에 쌓이고, 그걸 Spark(대용량 데이터를 여러 서버로 나눠 처리하는 엔진)로 가공해 Athena(S3의 파일에 바로 SQL을 날리는 AWS 서비스)로 조회하는 파이프라인을 맡았다고 해 봅시다. 폴더를 열어 보니 파일 이름이 전부 <code>.parquet</code>입니다. "CSV면 안 되나?"라는 질문에 답하려면, 파일 안에서 데이터가 어떤 순서로 놓이는지까지 내려가야 합니다.</p>
+
+    <div class="callout info"><span class="label">쉽게 말하면 · 성적표와 과목별 명단</span>
+      <p>반 학생 30명의 성적을 저장하는 방법은 두 가지입니다.</p>
+      <ul>
+        <li><strong>학생별 성적표 묶음</strong>: 한 장에 한 학생의 모든 과목 점수가 있습니다. "철수의 성적"을 볼 때 편합니다. CSV가 이 방식입니다.</li>
+        <li><strong>과목별 점수 명단</strong>: 한 장에 한 과목의 모든 학생 점수가 있습니다. "반 전체 수학 평균"은 수학 명단 한 장이면 됩니다. Parquet이 이 방식입니다.</li>
+      </ul>
+      <p>로그 분석은 거의 항상 "전체의 평균", "국가별 개수"처럼 몇 개 열을 길게 훑는 일이라 명단 쪽이 유리합니다. 다만 비유가 틀리는 곳이 있습니다. 실제 Parquet은 파일 전체를 과목별 명단 하나로 쓰지 않고, <strong>학생을 수만~수백만 명씩 끊은 묶음마다</strong> 과목별 명단을 만듭니다. 이 중간 구조가 아래에서 볼 row group입니다.</p>
+    </div>
+
+    <h2>먼저 결과부터: 같은 로그, 두 파일</h2>
+    <p>로그 여섯 줄을 CSV로 적으면 이렇습니다.</p>
+<pre><code>ts,user_id,country,status,latency_ms
+2026-12-01T09:00:00,7,KR,200,120
+2026-12-01T09:00:01,3,US,500,830
+2026-12-01T09:00:02,7,KR,200,95
+2026-12-01T09:00:03,12,JP,200,140
+2026-12-01T09:00:04,3,KR,404,60
+2026-12-01T09:00:05,7,KR,200,110</code></pre>
+    <p>같은 데이터를 Parquet으로 저장하면, 파일 끝에 이런 요약이 함께 붙습니다(실제로는 바이너리이고, 보기 좋게 풀어 적었습니다. 위치 숫자는 설명용입니다).</p>
+<pre><code># 파일 끝의 footer
+스키마   ts: timestamp, user_id: int64, country: string, status: int64, latency_ms: int64
+row group 0 (6행)
+  ts          위치 4~61       min 09:00:00  max 09:00:05
+  country     위치 140~171    min "JP"      max "US"      인코딩: 사전(KR, US, JP)
+  status      위치 172~205    min 200       max 500
+  latency_ms  위치 206~259    min 60        max 830</code></pre>
+    <p>CSV는 "글자가 쉼표로 이어져 있다"는 것만 압니다. Parquet은 <strong>열마다 어디에 있는지, 어떤 타입인지, 값의 범위가 어떤지</strong>를 알고 있습니다. "국가별 평균 latency"를 구할 때 CSV는 여섯 줄을 모두 읽고 쉼표로 쪼개야 하지만, Parquet은 country와 latency_ms의 위치만 골라 읽습니다. "status가 600 이상인 행"을 찾으면 Parquet은 max가 500이라는 것만 보고 데이터를 한 바이트도 읽지 않고 끝냅니다. 왜 이렇게 되는지 차례로 보겠습니다.</p>
+
+    <h2>CSV로 쌓으면 무엇이 불편한가</h2>
+    <p>CSV와 JSON Lines(한 줄에 JSON 하나)는 사람이 열어 볼 수 있고 어떤 언어로도 쓸 수 있어서, 로그를 처음 쌓을 때 가장 쉬운 선택입니다. 불편함은 데이터가 커지고 분석을 시작할 때 드러납니다.</p>
+    <ul>
+      <li><strong>필요 없는 열까지 읽습니다.</strong> 한 줄에 모든 열이 섞여 있어서, 열이 200개인 로그에서 2개만 필요해도 200개를 다 읽고 파싱해야 합니다.</li>
+      <li><strong>건너뛸 방법이 없습니다.</strong> 어느 구간에 원하는 값이 없는지 알려 주는 정보가 파일 안에 없어서, 처음부터 끝까지 봐야 합니다.</li>
+      <li><strong>타입이 없습니다.</strong> <code>120</code>이 숫자인지 문자열인지 읽을 때마다 추측하고, 추측이 틀리면 <code>007</code>이 <code>7</code>이 됩니다.</li>
+      <li><strong>큽니다.</strong> <code>KR</code>을 백만 번 반복해서 적습니다. gzip으로 통째로 압축하면 작아지지만, 그러면 파일 중간부터 읽을 수 없어서 여러 서버가 나눠 읽기 어렵습니다.</li>
+    </ul>
+    <p>Athena는 <strong>읽은 바이트만큼 요금을 받기</strong> 때문에, 이 불편함은 곧 비용입니다. Parquet은 이 문제를 풀려고 2013년에 Twitter와 Cloudera가 함께 만든 포맷입니다. Google이 2010년 Dremel 논문에서 발표한 열 저장 방식을 Hadoop 생태계로 가져왔고, 지금은 Apache 재단 프로젝트입니다.</p>
+
+    <h2>표를 한 줄로 펴는 두 가지 방법</h2>
+    <p>표는 2차원인데 파일은 1차원으로 늘어선 바이트입니다. 그래서 표를 어떤 순서로 펴서 적을지 골라야 합니다. 행을 하나씩 다 적고 다음 행으로 가면 <strong>행 기반</strong>(CSV, JSON, Avro, 대부분의 업무용 DB), 열을 하나씩 다 적고 다음 열로 가면 <strong>열 기반</strong>(Parquet, ORC, 분석용 DB)입니다.</p>
+    <figure class="figure">
+      <svg viewBox="0 0 700 212" role="img" aria-label="같은 세 행을 행 기반과 열 기반으로 디스크에 놓은 순서. 열 기반에서는 country 값이 한 덩어리로 붙어 있다" font-family="Pretendard Variable, Pretendard, sans-serif">
+        <!-- 강조 #3182f6 / 보조 #90c2ff / 회색 #b0b8c1 / 박스 fill #fff stroke #e5e8eb / 글씨 #191f28 #4e5968 #8b95a1 -->
+        <text x="26" y="22" fill="#191f28" font-size="13" font-weight="700">행 기반: 행 하나를 다 적고 다음 행</text>
+        <g font-size="12" text-anchor="middle">
+          <rect x="26" y="32" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="51" y="54" fill="#4e5968">09:00</text>
+          <rect x="80" y="32" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="105" y="54" fill="#4e5968">7</text>
+          <rect x="134" y="32" width="50" height="34" rx="5" fill="#3182f6"/><text x="159" y="54" fill="#fff">KR</text>
+          <rect x="188" y="32" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="213" y="54" fill="#4e5968">200</text>
+          <rect x="242" y="32" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="267" y="54" fill="#4e5968">09:01</text>
+          <rect x="296" y="32" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="321" y="54" fill="#4e5968">3</text>
+          <rect x="350" y="32" width="50" height="34" rx="5" fill="#3182f6"/><text x="375" y="54" fill="#fff">US</text>
+          <rect x="404" y="32" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="429" y="54" fill="#4e5968">500</text>
+          <rect x="458" y="32" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="483" y="54" fill="#4e5968">09:02</text>
+          <rect x="512" y="32" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="537" y="54" fill="#4e5968">7</text>
+          <rect x="566" y="32" width="50" height="34" rx="5" fill="#3182f6"/><text x="591" y="54" fill="#fff">KR</text>
+          <rect x="620" y="32" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="645" y="54" fill="#4e5968">200</text>
+        </g>
+        <g fill="none" stroke="#b0b8c1" stroke-width="1.5">
+          <path d="M26 72 v6 h212 v-6"/><path d="M242 72 v6 h212 v-6"/><path d="M458 72 v6 h212 v-6"/>
+        </g>
+        <g font-size="12" fill="#8b95a1" text-anchor="middle">
+          <text x="132" y="94">행 1</text><text x="348" y="94">행 2</text><text x="564" y="94">행 3</text>
+        </g>
+
+        <text x="26" y="124" fill="#191f28" font-size="13" font-weight="700">열 기반: 열 하나를 다 적고 다음 열</text>
+        <g font-size="12" text-anchor="middle">
+          <rect x="26" y="134" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="51" y="156" fill="#4e5968">09:00</text>
+          <rect x="80" y="134" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="105" y="156" fill="#4e5968">09:01</text>
+          <rect x="134" y="134" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="159" y="156" fill="#4e5968">09:02</text>
+          <rect x="188" y="134" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="213" y="156" fill="#4e5968">7</text>
+          <rect x="242" y="134" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="267" y="156" fill="#4e5968">3</text>
+          <rect x="296" y="134" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="321" y="156" fill="#4e5968">7</text>
+          <rect x="350" y="134" width="50" height="34" rx="5" fill="#3182f6"/><text x="375" y="156" fill="#fff">KR</text>
+          <rect x="404" y="134" width="50" height="34" rx="5" fill="#3182f6"/><text x="429" y="156" fill="#fff">US</text>
+          <rect x="458" y="134" width="50" height="34" rx="5" fill="#3182f6"/><text x="483" y="156" fill="#fff">KR</text>
+          <rect x="512" y="134" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="537" y="156" fill="#4e5968">200</text>
+          <rect x="566" y="134" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="591" y="156" fill="#4e5968">500</text>
+          <rect x="620" y="134" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="645" y="156" fill="#4e5968">200</text>
+        </g>
+        <g fill="none" stroke="#b0b8c1" stroke-width="1.5">
+          <path d="M26 174 v6 h158 v-6"/><path d="M188 174 v6 h158 v-6"/><path d="M350 174 v6 h158 v-6"/><path d="M512 174 v6 h158 v-6"/>
+        </g>
+        <g font-size="12" fill="#8b95a1" text-anchor="middle">
+          <text x="105" y="196">ts</text><text x="267" y="196">user_id</text><text x="429" y="196">country</text><text x="591" y="196">status</text>
+        </g>
+      </svg>
+      <figcaption>country만 읽을 때 행 기반은 세 군데를 건너뛰며 읽고, 열 기반은 붙어 있는 한 덩어리만 읽습니다.</figcaption>
+    </figure>
+    <p>열 기반은 분석에서 세 가지 이득을 봅니다. 필요한 열의 덩어리만 읽으면 되고(projection), 같은 열에는 비슷한 값이 모여 있어서 압축이 잘 되고, 같은 타입 값이 연속으로 놓여 CPU가 여러 값을 한 번에 계산하는 명령(SIMD)을 쓰기 좋습니다.</p>
+    <p>대가도 있습니다. 한 행 전체를 읽으려면 열 덩어리 다섯 곳에서 한 칸씩 모아 와야 하고, 한 행을 추가하려면 다섯 덩어리를 모두 고쳐야 합니다. 그래서 Parquet 파일은 <strong>한 번 쓰면 고치지 않고</strong>, 행을 하나씩 넣는 대신 모아서 한 번에 씁니다. 주문 한 건을 조회하고 수정하는 업무용 DB가 여전히 행 기반인 이유입니다.</p>
+
+    <h2>Parquet 파일 안쪽: row group, column chunk, page, footer</h2>
+    <p>Parquet 파일은 바깥에서 안으로 겹겹이 나뉘어 있습니다. 파일 안에 row group, 그 안에 column chunk, 그 안에 page가 있고, 파일 맨 끝에 이 모든 것의 지도인 footer가 있습니다.</p>
+    <figure class="figure">
+      <svg viewBox="0 0 700 316" role="img" aria-label="Parquet 파일 구조: PAR1, row group, column chunk, page, footer, footer 길이와 PAR1" font-family="Pretendard Variable, Pretendard, sans-serif">
+        <!-- 강조 #3182f6 / 보조 #90c2ff / 회색 #b0b8c1 / 박스 fill #fff stroke #e5e8eb / 글씨 #191f28 #4e5968 #8b95a1 -->
+        <rect x="20" y="8" width="380" height="26" rx="5" fill="#f2f4f6" stroke="#d1d6db"/>
+        <text x="210" y="26" fill="#4e5968" font-size="12" text-anchor="middle">PAR1 (매직 넘버 4바이트)</text>
+
+        <rect x="20" y="42" width="380" height="118" rx="8" fill="#fff" stroke="#e5e8eb"/>
+        <text x="32" y="62" fill="#191f28" font-size="13" font-weight="700">Row group 0 (행 0 ~ 19,999)</text>
+        <g font-size="12" text-anchor="middle">
+          <rect x="32" y="72" width="84" height="78" rx="6" fill="#fff" stroke="#d1d6db"/><text x="74" y="88" fill="#4e5968">ts</text>
+          <rect x="124" y="72" width="84" height="78" rx="6" fill="#fff" stroke="#d1d6db"/><text x="166" y="88" fill="#4e5968">user_id</text>
+          <rect x="216" y="72" width="84" height="78" rx="6" fill="#fff" stroke="#d1d6db"/><text x="258" y="88" fill="#4e5968">country</text>
+          <rect x="308" y="72" width="84" height="78" rx="6" fill="#fff" stroke="#d1d6db"/><text x="350" y="88" fill="#4e5968">status …</text>
+        </g>
+        <g fill="#90c2ff">
+          <rect x="40" y="96" width="68" height="14" rx="3"/><rect x="40" y="114" width="68" height="14" rx="3"/><rect x="40" y="132" width="68" height="12" rx="3"/>
+          <rect x="132" y="96" width="68" height="14" rx="3"/><rect x="132" y="114" width="68" height="14" rx="3"/><rect x="132" y="132" width="68" height="12" rx="3"/>
+          <rect x="224" y="96" width="68" height="14" rx="3"/><rect x="224" y="114" width="68" height="14" rx="3"/>
+          <rect x="316" y="96" width="68" height="14" rx="3"/><rect x="316" y="114" width="68" height="14" rx="3"/>
+        </g>
+
+        <rect x="20" y="168" width="380" height="34" rx="8" fill="#fff" stroke="#e5e8eb"/>
+        <text x="32" y="190" fill="#4e5968" font-size="13">Row group 1, 2, … (같은 구조)</text>
+
+        <rect x="20" y="210" width="380" height="58" rx="8" fill="#3182f6"/>
+        <text x="32" y="232" fill="#fff" font-size="13" font-weight="700">Footer (FileMetaData)</text>
+        <text x="32" y="254" fill="#fff" font-size="12">스키마 · row group 위치 · 열별 min/max · 인코딩 · 압축</text>
+
+        <rect x="20" y="276" width="380" height="26" rx="5" fill="#f2f4f6" stroke="#d1d6db"/>
+        <text x="210" y="294" fill="#4e5968" font-size="12" text-anchor="middle">footer 길이 (4바이트) + PAR1</text>
+
+        <g stroke="#b0b8c1" stroke-width="1.5" fill="none">
+          <path d="M400 80 H420"/><path d="M300 103 H420"/><path d="M400 236 H420"/><path d="M400 289 H420"/>
+        </g>
+        <g font-size="12" fill="#4e5968">
+          <text x="428" y="76">column chunk: 한 row group 안의</text>
+          <text x="428" y="92">한 열, 디스크에 연속으로 놓임</text>
+          <text x="428" y="108">page: 인코딩과 압축의 단위</text>
+          <text x="428" y="232">읽는 쪽은 여기를 먼저 읽고</text>
+          <text x="428" y="248">필요한 덩어리 위치만 골라냄</text>
+          <text x="428" y="294">끝 8바이트부터 거꾸로 읽기 시작</text>
+        </g>
+      </svg>
+      <figcaption>읽기는 파일 끝에서 시작합니다. footer가 어떤 열이 어디에 있고 어떤 값 범위인지 알려 줍니다.</figcaption>
+    </figure>
+    <div class="table-wrap"><table>
+      <thead><tr><th>단위</th><th>무엇인가</th><th>하는 일</th></tr></thead>
+      <tbody>
+        <tr><td>Row group</td><td>행을 일정 개수씩 끊은 가로 묶음. 모든 열을 갖고 있어서 이것만으로 완전한 행들이 됨</td><td>여러 서버가 나눠 읽는 단위, 통째로 건너뛰는 단위</td></tr>
+        <tr><td>Column chunk</td><td>한 row group 안에서 한 열의 값만 모은 덩어리. 디스크에 연속으로 놓임</td><td>필요한 열만 한 번의 범위 읽기로 가져옴</td></tr>
+        <tr><td>Page</td><td>column chunk를 다시 나눈 조각, 보통 1MiB 안팎</td><td>인코딩과 압축을 적용하는 단위</td></tr>
+        <tr><td>Footer</td><td>파일 끝의 메타데이터(스키마, 각 덩어리의 위치와 크기, 열별 min/max와 null 개수, 인코딩, 압축)</td><td>무엇을 읽고 무엇을 건너뛸지 정하는 지도</td></tr>
+      </tbody>
+    </table></div>
+    <p>row group의 기본 크기는 도구마다 다릅니다. Spark가 쓰는 Java 구현은 바이트 기준으로 128MiB 안팎이고, pyarrow는 행 개수 기준입니다(최근 버전 기본 약 100만 행, 버전마다 다름).</p>
+    <p>footer가 앞이 아니라 <strong>끝</strong>에 있는 이유는 쓰는 순서 때문입니다. 각 덩어리의 위치와 min/max는 데이터를 다 써 봐야 알 수 있으니, 데이터를 앞에서부터 흘려 쓰고 마지막에 지도를 붙입니다. 읽는 쪽은 반대로 움직입니다. 파일 끝 8바이트(footer 길이 4바이트와 <code>PAR1</code>)를 먼저 읽고, 그만큼 앞으로 가서 footer를 읽고, 그다음 필요한 덩어리의 바이트 범위만 가져옵니다. S3에서는 파일의 특정 범위만 요청할 수 있어서 이 방식이 그대로 통합니다.</p>
+    <p>스키마는 두 층으로 적혀 있습니다. 디스크에 어떤 바이트로 적는지(INT32, INT64, DOUBLE, BYTE_ARRAY 등)와 그 바이트를 어떻게 해석하는지(STRING, DATE, TIMESTAMP, DECIMAL 등)입니다. 문자열은 "BYTE_ARRAY를 STRING으로 읽는다"는 식입니다.</p>
+
+    <h3>값을 짧게 적고, 한 번 더 줄입니다</h3>
+    <p>page에 값을 적을 때는 두 단계를 거칩니다. 먼저 <strong>인코딩</strong>으로 값의 의미를 이용해 표현을 짧게 바꾸고, 그다음 <strong>압축</strong>으로 바이트 패턴을 한 번 더 줄입니다.</p>
+<pre><code>Dictionary 인코딩   country: KR US KR JP KR KR
+                   사전  0=KR 1=US 2=JP   ← 한 번만 저장
+                   값    0  1  0  2  0  0  ← 2비트면 충분
+
+RLE (반복 묶기)     status: 200 200 200 200 500 200 200 200
+                   →  (200 × 4) (500 × 1) (200 × 3)
+
+Delta (차이 적기)   ts: 1000 1001 1003 1004
+                   →  1000 +1 +2 +1</code></pre>
+    <p>서로 다른 값이 적은 열(국가, 상태 코드)은 사전 인코딩이, 정렬된 시각이나 ID는 차이를 적는 delta 인코딩이 잘 줄입니다. pyarrow와 Spark는 사전 인코딩을 기본으로 켜고, 사전이 너무 커지면 그 열은 값을 그대로 적는 방식으로 돌아갑니다.</p>
+    <p>압축은 page마다 따로 합니다. 그래서 파일 전체를 풀지 않고 필요한 page만 풀 수 있습니다. CSV를 gzip으로 통째로 압축한 것과 가장 크게 다른 점입니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>코덱</th><th>특징</th><th>언제</th></tr></thead>
+      <tbody>
+        <tr><td>Snappy</td><td>빠르고 압축률은 보통. pyarrow와 Spark의 기본값</td><td>무난한 시작점</td></tr>
+        <tr><td>ZSTD</td><td>Snappy보다 잘 줄이고 풀기도 빠른 편. 레벨 조절 가능</td><td>오래 보관하며 자주 스캔하는 데이터</td></tr>
+        <tr><td>GZIP</td><td>잘 줄이지만 느림</td><td>오래된 도구와의 호환</td></tr>
+      </tbody>
+    </table></div>
+    <p class="caption">기본값은 라이브러리와 버전에 따라 바뀔 수 있습니다.</p>
+
+    <h3>footer의 min/max로 건너뜁니다</h3>
+    <p>footer에 적힌 열별 min/max가 "읽지 않고 건너뛰기"를 만듭니다. 아래 실습에서 만들 파일(1초에 한 줄씩 10만 행, row group당 2만 행)로 보면, row group 하나가 약 5시간 33분을 덮습니다.</p>
+<pre><code>쿼리: WHERE ts &gt;= '2026-12-02 03:00'
+
+row group 0   ts 12-01 00:00 ~ 05:33   → 범위 밖, 건너뜀
+row group 1   ts 12-01 05:33 ~ 11:06   → 건너뜀
+row group 2   ts 12-01 11:06 ~ 16:39   → 건너뜀
+row group 3   ts 12-01 16:40 ~ 22:13   → 건너뜀
+row group 4   ts 12-01 22:13 ~ 12-02 03:46 → 걸칠 수 있음, 이것만 읽음</code></pre>
+    <p>필터 조건(predicate)을 데이터를 읽는 층까지 내려보내(push down) 통계로 판단하게 하는 것을 <strong>predicate pushdown</strong>이라고 합니다. 최근 버전의 포맷은 page 단위 통계와 Bloom filter(어떤 값이 "확실히 없다"를 빠르게 알려 주는 작은 자료 구조)도 지원하지만, 어디까지 활용하는지는 읽는 엔진마다 다릅니다.</p>
+    <div class="callout warn-box"><span class="label">주의 · 정렬되어 있어야 건너뜁니다</span><p>min/max로 건너뛰기는 데이터가 그 열 기준으로 모여 있을 때만 통합니다. status처럼 값이 무작위로 섞여 있으면 모든 row group의 범위가 200~500이 되어 <code>status = 500</code>으로 걸러도 하나도 건너뛰지 못합니다. 자주 거르는 열로 정렬해서 쓰는 것이 그래서 중요합니다.</p></div>
+
+    <h2>pyarrow로 직접 열어 보기</h2>
+    <p>Python 3.9 이상에서 돌아갑니다. 아래 블록을 한 세션에서 순서대로 실행합니다.</p>
+<pre><code>pip install pyarrow pandas</code></pre>
+    <p>시간순으로 쌓인 로그 10만 행을 만들어 Parquet과 CSV로 저장합니다. row group이 여러 개 생기도록 일부러 2만 행씩 끊었습니다.</p>
+<pre><code>import datetime as dt
+import os
+import random
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+random.seed(0)
+n = 100_000
+start = dt.datetime(2026, 12, 1)
+
+table = pa.table({
+    "ts":         [start + dt.timedelta(seconds=i) for i in range(n)],
+    "user_id":    [random.randint(1, 5000) for _ in range(n)],
+    "country":    [random.choice(["KR", "US", "JP"]) for _ in range(n)],
+    "status":     [random.choice([200] * 8 + [404, 500]) for _ in range(n)],
+    "latency_ms": [random.randint(5, 900) for _ in range(n)],
+})
+
+pq.write_table(table, "logs.parquet", row_group_size=20_000, compression="zstd")
+table.to_pandas().to_csv("logs.csv", index=False)
+
+for f in ["logs.csv", "logs.parquet"]:
+    print(f, round(os.path.getsize(f) / 1024 / 1024, 2), "MiB")</code></pre>
+    <p>같은 데이터인데 Parquet 쪽이 여러 배 작게 나옵니다. 정확한 배수는 데이터 모양과 코덱에 따라 달라서 적지 않았습니다. 이제 읽어 봅니다.</p>
+<pre><code># 필요한 열만 읽기 (projection)
+t = pq.read_table("logs.parquet", columns=["country", "latency_ms"])
+print(t.group_by("country").aggregate([("latency_ms", "mean")]))
+
+# 조건으로 거르기 (predicate pushdown): row group 4만 읽힘
+late = pq.read_table("logs.parquet", filters=[("ts", "&gt;=", dt.datetime(2026, 12, 2, 3, 0))])
+print(late.num_rows)</code></pre>
+    <p>마지막으로 footer를 직접 엽니다. 이 실습의 핵심입니다.</p>
+<pre><code>pf = pq.ParquetFile("logs.parquet")
+print(pf.metadata)          # 행 수, row group 수, 만든 도구, 포맷 버전
+print(pf.schema)            # 디스크 타입과 해석 타입
+
+# row group 0의 열별 정보
+rg = pf.metadata.row_group(0)
+for i in range(rg.num_columns):
+    c = rg.column(i)
+    print(c.path_in_schema, c.compression, c.encodings,
+          c.total_compressed_size, "/", c.total_uncompressed_size, "B")
+
+# row group별 min/max: ts는 겹치지 않고, status는 모두 같음
+names = pf.schema_arrow.names
+for col in ["ts", "status"]:
+    j = names.index(col)
+    for k in range(pf.num_row_groups):
+        s = pf.metadata.row_group(k).column(j).statistics
+        print(col, k, s.min, s.max)
+
+# 파일의 앞뒤 바이트
+with open("logs.parquet", "rb") as f:
+    head = f.read(4)
+    f.seek(-8, os.SEEK_END)
+    tail = f.read(8)
+print(head, tail[4:], int.from_bytes(tail[:4], "little"), "B")   # b'PAR1' b'PAR1' footer 길이</code></pre>
+    <p>country 열의 인코딩 목록에 <code>RLE_DICTIONARY</code>가 보이면 사전 인코딩이 적용된 것입니다. row group별 통계에서 ts는 범위가 차례로 이어지고, status는 다섯 개 모두 <code>200 500</code>입니다. 앞의 "주의"가 숫자로 보이는 순간입니다.</p>
+    <div class="callout info"><span class="label">다른 도구로 보기</span><p>SQL이 편하면 DuckDB(설치 없이 파이썬 안에서 도는 분석용 DB)로 볼 수 있습니다. <code>pip install duckdb</code> 후 <code>duckdb.sql("SELECT * FROM parquet_metadata('logs.parquet')").show()</code>를 실행하면 row group과 열별 통계가 표로 나옵니다.</p></div>
+
+    <h2>Avro, ORC, Arrow와는 무엇이 다른가</h2>
+    <p>"표 데이터를 파일로 저장하고 주고받는다"는 같은 문제를 푸는 포맷들입니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>포맷</th><th>저장 방식</th><th>잘하는 것</th><th>스키마</th><th>사람이 읽기</th><th>주로 쓰는 곳</th></tr></thead>
+      <tbody>
+        <tr><td>CSV</td><td>행, 텍스트</td><td>어디서나 열림</td><td>없음</td><td>가능</td><td>엑셀, 작은 교환 파일</td></tr>
+        <tr><td>JSON Lines</td><td>행, 텍스트</td><td>중첩 구조, 구조가 자주 바뀌는 이벤트</td><td>줄마다 암묵적</td><td>가능</td><td>API 응답, 원본 로그</td></tr>
+        <tr><td>Avro</td><td>행, 바이너리</td><td>한 건씩 빠르게 쓰기, 스키마 변경에 강함</td><td>파일 머리에 저장</td><td>불가</td><td>Kafka 같은 스트리밍</td></tr>
+        <tr><td>ORC</td><td>열, 바이너리</td><td>분석 읽기, 내장 인덱스</td><td>파일에 저장</td><td>불가</td><td>Hive 중심 웨어하우스</td></tr>
+        <tr><td>Parquet</td><td>열, 바이너리</td><td>분석 읽기, 가장 넓은 도구 지원</td><td>footer에 저장</td><td>불가</td><td>데이터 레이크의 기본</td></tr>
+        <tr><td>Arrow (Feather)</td><td>열, 메모리 배치 그대로</td><td>변환 없이 바로 읽기</td><td>파일에 저장</td><td>불가</td><td>프로세스 사이 교환, 캐시</td></tr>
+      </tbody>
+    </table></div>
+    <p>자주 비교되는 둘만 짚으면, <strong>Avro</strong>는 행 기반 바이너리라 메시지 한 건을 빠르게 쓰고 읽는 데 강하고, 스키마가 바뀌어도 옛 데이터와 새 데이터를 함께 읽는 규칙이 잘 정해져 있습니다. <strong>ORC</strong>는 Hive 진영에서 비슷한 시기에 나온 열 기반 포맷으로 기술적으로는 Parquet과 비슷합니다. 차이는 주로 생태계에서 나고, 클라우드 서비스와 파이썬 도구는 Parquet을 더 넓게 지원합니다.</p>
+    <p>고르는 기준은 이렇게 정리됩니다. 사람이 열어 볼 작은 파일은 CSV, 일단 받아 두는 원본은 JSON Lines, 메시지를 한 건씩 주고받는 스트리밍은 Avro, 쌓아 두고 집계하는 분석 데이터는 Parquet(이미 Hive와 ORC로 굴러가는 곳이면 ORC), 메모리에서 바로 넘길 데이터는 Arrow입니다. Arrow는 2편에서 자세히 봅니다.</p>
+
+    <h2>S3 로그 파이프라인에 넣을 때 정할 것</h2>
+    <p>처음 상황으로 돌아가면, 흔한 흐름은 이렇습니다.</p>
+<pre><code>앱 → JSON Lines 원본     s3://logs/raw/dt=2026-12-01/...
+   → Spark 배치가 시간/일 단위로 정리
+   → Parquet             s3://logs/curated/dt=2026-12-01/part-00000.zstd.parquet
+   → Athena, Spark SQL로 조회</code></pre>
+    <p>Spark로 쓰는 코드는 짧습니다. 날짜 폴더로 나누고, 폴더 안에서는 시각으로 정렬하고, ZSTD로 압축합니다.</p>
+<pre><code>(df.repartition("dt")
+   .sortWithinPartitions("ts")
+   .write.mode("overwrite")
+   .partitionBy("dt")
+   .option("compression", "zstd")
+   .parquet("s3://logs/curated/"))</code></pre>
+    <p>코드는 짧지만 그 안에 정해야 할 것이 다섯 가지 들어 있습니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>정할 것</th><th>기준</th></tr></thead>
+      <tbody>
+        <tr><td>파티션 키</td><td><code>dt=2026-12-01/</code>처럼 폴더로 나누는 기준. 거의 모든 쿼리에 들어가는 조건(보통 날짜)으로. user_id처럼 값이 많은 열로 나누면 폴더와 파일이 폭증</td></tr>
+        <tr><td>파일 크기</td><td>너무 작으면 여는 비용이 읽는 비용보다 커짐. 흔히 수백 MiB 단위를 목표로 하는 경험칙</td></tr>
+        <tr><td>정렬</td><td>폴더 안에서 자주 거르는 열(시각, 서비스 이름)로 정렬해야 min/max 건너뛰기가 통함</td></tr>
+        <tr><td>압축 코덱</td><td>Snappy로 시작, 오래 보관하며 자주 스캔하면 ZSTD</td></tr>
+        <tr><td>스키마 규칙</td><td>열은 끝에 추가하는 것이 안전. 이름이나 타입 변경은 옛 파일과 충돌. 제대로 풀려면 2편의 테이블 포맷이 필요</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>자주 하는 실수</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>증상</th><th>원인</th><th>해결</th></tr></thead>
+      <tbody>
+        <tr><td>파일이 수십만 개, 쿼리가 파일 열기만 하다 끝남</td><td>스트리밍이 1분마다 작은 파일을 씀</td><td>주기적으로 모아 다시 쓰기(compaction), 쓰기 전에 파일 수 조절</td></tr>
+        <tr><td>조건을 줬는데 스캔량이 그대로</td><td>필터 열이 정렬되지 않아 모든 row group의 범위가 넓음</td><td>자주 거르는 열로 정렬해서 쓰기</td></tr>
+        <tr><td>Parquet인데도 Athena 비용이 큼</td><td><code>SELECT *</code>로 모든 열을 읽음</td><td>필요한 열만 적기. 열 기반의 이점은 열을 골라야 생김</td></tr>
+        <tr><td>파티션 폴더가 폭증</td><td>값이 많은 열로 파티셔닝</td><td>파티션은 날짜처럼 값이 적은 열로, 세밀한 거르기는 정렬과 통계에 맡기기</td></tr>
+        <tr><td>어느 날부터 쿼리가 타입 오류로 실패</td><td>같은 열이 파일마다 int32, int64, string으로 다르게 써짐</td><td>쓰는 쪽에서 스키마를 명시하고 고정</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>셀프 체크</h2>
+    <details class="qa"><summary>Q. 열이 100개인 로그에서 2개만 읽는 쿼리가 CSV보다 Parquet에서 훨씬 빠른 이유는?</summary><p>Parquet은 row group 안에서 열마다 값을 연속으로 저장하고 footer에 그 위치를 적어 둡니다. 그래서 두 열의 column chunk만 읽으면 됩니다. CSV는 한 줄에 모든 열이 섞여 있어서 100개 열을 다 읽고 파싱해야 합니다.</p></details>
+    <details class="qa"><summary>Q. footer가 파일 앞이 아니라 끝에 있는 이유는?</summary><p>각 덩어리의 위치와 min/max는 데이터를 다 써야 알 수 있기 때문입니다. 데이터를 흘려 쓰고 마지막에 메타데이터를 붙이고, 읽는 쪽은 끝 8바이트로 footer 길이를 알아낸 뒤 footer부터 읽습니다.</p></details>
+    <details class="qa"><summary>Q. WHERE status = 500으로 걸렀는데 스캔량이 줄지 않았다. 원인은?</summary><p>status 값이 무작위로 섞여 있어서 모든 row group의 min/max가 500을 포함하기 때문입니다. 통계로 건너뛸 row group이 없습니다. status로 정렬하거나 모아서 쓰면 나아집니다.</p></details>
+    <details class="qa"><summary>Q. 인코딩과 압축은 무엇이 다르고, 어느 쪽이 먼저인가?</summary><p>인코딩은 값의 특성을 이용해 표현을 바꾸는 것(사전, 반복 묶기, 차이 적기)이고, 압축은 결과 바이트를 범용 알고리즘(Snappy, ZSTD)으로 줄이는 것입니다. page마다 인코딩을 먼저 하고 압축합니다.</p></details>
+    <details class="qa"><summary>Q. Kafka로 들어오는 이벤트를 한 건씩 Parquet에 바로 쓰면 왜 곤란한가?</summary><p>Parquet은 행을 모아 row group 단위로 한 번에 쓰고, 쓴 파일은 고치지 않습니다. 한 건씩 쓰면 작은 파일이 폭증합니다. 받는 단계는 Avro나 JSON Lines로 두고, 모아서 Parquet으로 바꾸는 편이 맞습니다.</p></details>
+
+    <h2>정리</h2>
+    <div class="summary"><ul>
+      <li>CSV와 JSON은 행 단위라서 필요 없는 열까지 읽고, 건너뛸 정보가 없고, 타입이 없고, 큽니다.</li>
+      <li>Parquet은 row group 안에서 열별로 모아 적고, page마다 인코딩하고 압축합니다.</li>
+      <li>파일 끝 footer의 위치 정보와 min/max 덕분에 필요한 열과 필요한 row group만 읽습니다.</li>
+      <li>건너뛰기는 데이터가 필터 열 기준으로 정렬돼 있을 때만 통합니다.</li>
+      <li>파일 하나로는 풀리지 않는 문제(작은 파일, 스키마 변경, 동시에 쓰기)는 2편의 테이블 포맷이 맡습니다. 2편에서는 Parquet을 읽으면 메모리에서 무엇이 되는지(Arrow)도 봅니다.</li>
+    </ul></div>
+
+    <h3>용어</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>용어</th><th>뜻</th></tr></thead>
+      <tbody>
+        <tr><td>행 기반 / 열 기반</td><td>표를 행 순서로 펴서 적느냐, 열 순서로 펴서 적느냐</td></tr>
+        <tr><td>Row group</td><td>파일 안의 가로 묶음. 병렬 처리와 건너뛰기의 단위</td></tr>
+        <tr><td>Column chunk / Page</td><td>row group 안의 한 열 덩어리 / 그것을 나눈 인코딩, 압축 단위</td></tr>
+        <tr><td>Footer</td><td>파일 끝의 메타데이터. 스키마, 위치, 열별 통계</td></tr>
+        <tr><td>인코딩 / 압축</td><td>값의 의미를 이용해 짧게 바꾸기 / 의미를 모른 채 바이트를 줄이기</td></tr>
+        <tr><td>Projection</td><td>필요한 열만 읽기</td></tr>
+        <tr><td>Predicate pushdown</td><td>조건을 읽는 층까지 내려보내 통계로 row group이나 page를 건너뛰기</td></tr>
+        <tr><td>Partition pruning</td><td>파일 바깥의 폴더(파티션)를 경로만 보고 건너뛰기. pushdown은 파일 안에서 일어남</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>참고 자료</h3>
+    <ul>
+      <li><a href="https://parquet.apache.org/docs/file-format/">Apache Parquet: File Format</a></li>
+      <li><a href="https://arrow.apache.org/docs/python/parquet.html">pyarrow: Reading and Writing the Apache Parquet Format</a></li>
+      <li><a href="https://research.google/pubs/dremel-interactive-analysis-of-web-scale-datasets-2/">Melnik et al., Dremel: Interactive Analysis of Web-Scale Datasets (2010)</a></li>
+      <li><a href="https://duckdb.org/docs/data/parquet/metadata">DuckDB: Querying Parquet Metadata</a></li>
+      <li><a href="https://docs.aws.amazon.com/athena/latest/ug/columnar-storage.html">AWS Athena: Columnar storage formats</a></li>
+    </ul>
+
+    <nav class="series-pager" aria-label="이전·다음 편">
+      <a class="next" href="../data-format-arrow-iceberg/"><span>다음 2편 →</span>Arrow와 테이블 포맷</a>
+    </nav>
+  </main>
+  <footer class="site-footer">naelog · dev</footer>
+  <script src="../../assets/edit.js"></script>
+</body>
+</html>

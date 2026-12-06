@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RDF and Turtle: writing data as three-word sentences · naelog</title>
+  <meta name="description" content="What a .ttl file is and how it differs from a table. We separate the RDF data model from the Turtle syntax, write the same data in four syntaxes, then read it with rdflib and query it with SPARQL." />
+  <!-- 홈 목록에 쓰이는 정보 -->
+  <meta name="post:log" content="dev" />
+  <meta name="post:date" content="2026-12-06" />
+  <meta name="post:series" content="RDF" />
+  <meta name="post:part" content="1" />
+  <meta name="post:category" content="Data" />
+  <meta name="post:tags" content="RDF, Turtle, JSON-LD, rdflib, Knowledge graph" />
+  <link rel="stylesheet" href="../../../assets/naedevlog.css" />
+  <link rel="alternate" hreflang="ko" href="../../../posts/rdf-turtle/" />
+  <script src="../../../assets/site.js"></script>
+  <style>
+    /* 설명이 긴 표는 칸 안에서 줄바꿈한다 */
+    .table-wrap td:not(.num) { white-space: normal; min-width: 7em; }
+    .table-wrap th { white-space: nowrap; }
+    /* 셀프 체크: 답은 접어 둔다 */
+    details.qa { border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px; margin: 0 0 12px; }
+    details.qa summary { cursor: pointer; font-weight: 600; color: var(--text); }
+    details.qa[open] summary { margin-bottom: 10px; }
+    details.qa p { margin: 0; color: var(--sub); }
+  </style>
+</head>
+<body>
+  <header class="site-header"><div class="inner">
+    <a class="logo" href="../../">naelog</a>
+    <nav class="nav">
+      <a href="../../dev/" aria-current="page">dev</a>
+      <a href="../../book/">book</a>
+      <a href="../../scrap/">scrap</a>
+    </nav>
+  </div></header>
+
+  <main class="wrap">
+    <div class="category">RDF · Part 1</div>
+    <h1>RDF and Turtle: writing data as three-word sentences</h1>
+    <p class="lead">The first time you get a <code>.ttl</code> file, it's easy to be thrown by something that is neither a table nor JSON. Separate the RDF data model from the Turtle syntax, and it's simpler than it looks.</p>
+    <div class="post-meta">
+      <span>2026.12.06</span><span class="dot"></span><span>15 min</span>
+      <span class="tag">RDF</span><span class="tag">Turtle</span><span class="tag">JSON-LD</span><span class="tag">rdflib</span><span class="tag">Knowledge graph</span>
+    </div>
+
+    <nav class="series" aria-label="RDF series">
+      <div class="series-label">RDF notes · 3 parts</div>
+      <a href="../rdf-turtle/" aria-current="page"><span>Part 1 · reading now</span>Data model and serialization<small>RDF and Turtle: data as three-word sentences</small></a>
+      <a href="../rdf-sparql-owl-shacl/"><span>Part 2</span>Querying, reasoning, validating<small>SPARQL, RDFS/OWL, SHACL</small></a>
+      <a href="../rdf-knowledge-graph-llm/"><span>Part 3</span>Knowledge graphs and LLMs<small>RML, text-to-SPARQL, GraphRAG</small></a>
+    </nav>
+
+    <p>Say you're asked to tie together dataset information from several teams (name, owning team, source, which dataset it was derived from) in one place. The file you're handed is <code>catalog.ttl</code>, and you're told to query it with SPARQL. What is this file, and why does it look like this instead of a table?</p>
+
+    <div class="callout info"><span class="label">In plain terms · a pile of index cards</span>
+      <p>RDF writes all data as <strong>three-slot index cards: "who · what · how"</strong>. "Alice · name · Alice", "Alice · knows · Bob" and so on. Cards can come from anywhere, and cards with the same name on them connect by themselves.</p>
+      <p><strong>Turtle</strong> is one <strong>syntax</strong> for writing that pile of cards into a text file. RDF and Turtle relate like "a table" and "CSV". Just as the same table can be written as CSV or a spreadsheet, the same RDF can be written in Turtle, JSON-LD and other syntaxes, with identical content.</p>
+      <p>The analogy breaks in places. Write the same card twice and you have two cards, but RDF is <strong>a set where identical sentences merge into one</strong>. And attaching information to a sentence itself, like "this was written in 2024", needs a separate mechanism (named graphs and the like).</p>
+    </div>
+
+    <h2>What happens when you merge scattered data</h2>
+    <p>Say dataset information lives in three places.</p>
+<pre><code>Team A's DB          datasets(id=42, name='order log', owner_id=7)
+Team B's spreadsheet  dataset | owner | source
+                      orders  | Kim   | order DB
+Team C's JSON        {"dataset": "order_log", "upstream": ["payments"]}</code></pre>
+    <p>The moment you try to merge, problems appear. You can't tell whether team A's <code>42</code>, team B's <code>orders</code> and team C's <code>order_log</code> are the same thing, because each identifier only means something inside its own system. Column names differ too (<code>owner_id</code>, "owner", nothing), so every merge means designing a new table structure, and adding a relationship like "this dataset was derived from that one" means yet another table.</p>
+    <p>RDF is a model the W3C (the web standards body) created in the late 1990s to attach machine-readable descriptions to web documents (RDF 1.1, widely used today, became a standard in 2014). Its answer had two parts: <strong>give every thing a global name like a web address</strong>, and <strong>write every fact in the same three-slot shape</strong>. Then merging data from different sources becomes "concatenating two lists of sentences", and the same names connect to the same things automatically.</p>
+
+    <h2>Every fact is a three-slot sentence</h2>
+    <p>One RDF sentence is called a <strong>triple</strong>, and its three slots are the subject, predicate and object.</p>
+<pre><code>subject       predicate     object
+ex:alice      foaf:name     "Alice"        Alice's name is Alice
+ex:alice      foaf:knows    ex:bob         Alice knows Bob
+ex:bob        rdf:type      foaf:Person    Bob is a person</code></pre>
+    <p>Draw subjects and objects as dots and predicates as arrows, and you get a graph. That's why a collection of triples is called an <strong>RDF graph</strong>. The whole example in this post looks like this.</p>
+    <figure class="figure">
+      <svg viewBox="0 0 700 292" role="img" aria-label="Example RDF graph: ex:alice connects to foaf:Person, Alice, ex:bob and ex:carol, and ex:bob has a name and a blank node address" font-family="Pretendard Variable, Pretendard, sans-serif">
+        <!-- 강조 #3182f6 / 보조 #90c2ff / 회색 #b0b8c1 / 박스 fill #fff stroke #e5e8eb / 글씨 #191f28 #4e5968 #8b95a1 -->
+        <g stroke="#b0b8c1" stroke-width="1.5" fill="none">
+          <path d="M160 148 L260 38"/><path d="M160 148 L260 102"/><path d="M160 148 L260 166"/><path d="M160 148 L260 230"/>
+          <path d="M380 160 L460 102"/><path d="M380 172 L484 194"/><path d="M516 196 L580 196"/>
+        </g>
+        <rect x="40" y="130" width="120" height="36" rx="18" fill="#3182f6"/>
+        <text x="100" y="153" fill="#fff" font-size="13" text-anchor="middle" font-weight="700">ex:alice</text>
+        <g font-size="13" text-anchor="middle">
+          <rect x="260" y="20" width="120" height="36" rx="18" fill="#fff" stroke="#d1d6db"/><text x="320" y="43" fill="#191f28">foaf:Person</text>
+          <rect x="260" y="84" width="120" height="36" rx="4" fill="#f2f4f6" stroke="#d1d6db"/><text x="320" y="107" fill="#191f28">"Alice"</text>
+          <rect x="260" y="148" width="120" height="36" rx="18" fill="#fff" stroke="#d1d6db"/><text x="320" y="171" fill="#191f28">ex:bob</text>
+          <rect x="260" y="212" width="120" height="36" rx="18" fill="#fff" stroke="#d1d6db"/><text x="320" y="235" fill="#191f28">ex:carol</text>
+          <rect x="460" y="84" width="110" height="36" rx="4" fill="#f2f4f6" stroke="#d1d6db"/><text x="515" y="107" fill="#191f28">"Bob"@en</text>
+          <circle cx="500" cy="196" r="16" fill="#fff" stroke="#b0b8c1" stroke-dasharray="4 3"/>
+          <rect x="580" y="178" width="90" height="36" rx="4" fill="#f2f4f6" stroke="#d1d6db"/><text x="625" y="201" fill="#191f28">"Seoul"</text>
+        </g>
+        <g font-size="11" fill="#4e5968">
+          <text x="170" y="84">rdf:type</text>
+          <text x="196" y="118">foaf:name</text>
+          <text x="168" y="206">foaf:knows</text>
+          <text x="404" y="122">foaf:name</text>
+          <text x="402" y="206">ex:address</text>
+          <text x="530" y="188">ex:city</text>
+        </g>
+        <g font-size="12" fill="#4e5968">
+          <rect x="40" y="262" width="34" height="18" rx="9" fill="#fff" stroke="#d1d6db"/><text x="82" y="276">IRI (named thing)</text>
+          <rect x="220" y="262" width="34" height="18" rx="3" fill="#f2f4f6" stroke="#d1d6db"/><text x="262" y="276">literal (value)</text>
+          <circle cx="388" cy="271" r="9" fill="#fff" stroke="#b0b8c1" stroke-dasharray="4 3"/><text x="404" y="276">blank node (unnamed thing)</text>
+        </g>
+      </svg>
+      <figcaption>One triple is one arrow. Values (literals) can only sit at the end of an arrow.</figcaption>
+    </figure>
+    <p>The figure has three kinds of dots. Round ones are <strong>IRIs</strong> (named things), boxes are <strong>literals</strong> (values like strings and numbers), and the dashed circle is a <strong>blank node</strong> (an unnamed thing). Where each may appear is fixed: the predicate must be an IRI, and literals appear only in the object slot.</p>
+
+    <h3>IRIs and prefixes: names that don't collide</h3>
+    <p>An IRI is a global name shaped like a web address, such as <code>https://example.org/alice</code> (a URI extended to allow Unicode). It looks like an address, but <strong>it doesn't have to resolve</strong>. This shape is used because a domain you control won't collide with anyone else's names.</p>
+    <p>Predicates are IRIs too. Using <code>http://xmlns.com/foaf/0.1/name</code> (name from the public FOAF vocabulary) for "name" means every dataset in the world that uses this IRI shares the same meaning of "name". Such public bundles of predicates and classes are called <strong>vocabularies</strong>; FOAF (people), Dublin Core (document metadata), schema.org (the web at large), DCAT (data catalogs) and SKOS (classification schemes) are typical.</p>
+    <p>IRIs are long, so they're abbreviated with <strong>prefixes</strong>. Declare <code>@prefix foaf: &lt;http://xmlns.com/foaf/0.1/&gt; .</code> and <code>foaf:name</code> means that long IRI. A prefix is an abbreviation valid only within its file, so another file abbreviating the same IRI as <code>f:name</code> refers to the same predicate.</p>
+
+    <h3>Literals: text paired with a type</h3>
+    <p>A literal pairs text with a datatype. The same <code>"31"</code> is a different value under a different type.</p>
+<pre><code>"Alice"                  string (xsd:string when no type is given)
+"31"^^xsd:integer        integer. Written simply as 31 in Turtle
+"2026-12-06"^^xsd:date   date
+"밥"@ko                  string with a language tag (Korean)</code></pre>
+    <p>The string <code>"31"</code> and the integer <code>31</code> don't compare as equal in SPARQL and sort differently too. Language tags work the same way: <code>"Bob"</code> and <code>"Bob"@en</code> are different values. This is where real projects trip up most often.</p>
+
+    <h3>Blank nodes: things that don't need a name</h3>
+    <p>Something that needn't be named in its own right, as in "Bob's address is [something whose city is Seoul and postcode is 04524]", is a blank node. A blank node's label (<code>_:b0</code>) only means something within its file, so other files can't point to it, and reading the file again may change the label. So don't use them for things you'll later refer to or update.</p>
+
+    <h2>Same graph, four syntaxes</h2>
+    <p>The figure's graph in Turtle looks like this. There are 11 triples in all.</p>
+<pre><code>@prefix ex:   &lt;https://example.org/&gt; .
+@prefix foaf: &lt;http://xmlns.com/foaf/0.1/&gt; .
+
+ex:alice a foaf:Person ;
+    foaf:name "Alice" ;
+    foaf:age 31 ;
+    foaf:knows ex:bob , ex:carol .
+
+ex:bob a foaf:Person ;
+    foaf:name "Bob"@en , "밥"@ko ;
+    ex:address [ ex:city "Seoul" ; ex:zip "04524" ] .</code></pre>
+    <p>Turtle syntax is just a handful of symbols.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Symbol</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>.</code></td><td>End of sentence</td></tr>
+        <tr><td><code>;</code></td><td>Keep the subject; new predicate and object</td></tr>
+        <tr><td><code>,</code></td><td>Keep subject and predicate; new object only</td></tr>
+        <tr><td><code>a</code></td><td>Short for <code>rdf:type</code> ("is a kind of")</td></tr>
+        <tr><td><code>[ ... ]</code></td><td>Create a blank node in place and write its properties</td></tr>
+        <tr><td><code>31</code>, <code>3.14</code>, <code>true</code></td><td>Shorthand for integer, decimal and boolean literals</td></tr>
+        <tr><td><code>@prefix</code> or <code>PREFIX</code></td><td>Prefix declaration. The uppercase form takes no trailing dot</td></tr>
+        <tr><td><code>#</code></td><td>Comment</td></tr>
+      </tbody>
+    </table></div>
+    <p>The same graph in another syntax looks entirely different. <strong>N-Triples</strong> writes one triple per line with no abbreviations. Here are the first four of 11 lines.</p>
+<pre><code>&lt;https://example.org/alice&gt; &lt;http://www.w3.org/1999/02/22-rdf-syntax-ns#type&gt; &lt;http://xmlns.com/foaf/0.1/Person&gt; .
+&lt;https://example.org/alice&gt; &lt;http://xmlns.com/foaf/0.1/name&gt; "Alice" .
+&lt;https://example.org/alice&gt; &lt;http://xmlns.com/foaf/0.1/age&gt; "31"^^&lt;http://www.w3.org/2001/XMLSchema#integer&gt; .
+&lt;https://example.org/bob&gt; &lt;https://example.org/address&gt; _:b0 .
+...</code></pre>
+    <p>It's hard to read, but each line is a complete sentence, so a file can be split at any line and processed in parallel; it's what you use to dump and load hundreds of millions of triples. <strong>JSON-LD</strong> writes the same graph to look like ordinary JSON.</p>
+<pre><code>{
+  "@context": { "ex": "https://example.org/", "foaf": "http://xmlns.com/foaf/0.1/" },
+  "@graph": [
+    { "@id": "ex:alice", "@type": "foaf:Person",
+      "foaf:name": "Alice", "foaf:age": 31,
+      "foaf:knows": [{ "@id": "ex:bob" }, { "@id": "ex:carol" }] },
+    { "@id": "ex:bob", "@type": "foaf:Person",
+      "foaf:name": [{ "@value": "Bob", "@language": "en" }, { "@value": "밥", "@language": "ko" }],
+      "ex:address": { "ex:city": "Seoul", "ex:zip": "04524" } }
+  ]
+}</code></pre>
+    <p><code>@context</code> acts as a dictionary turning JSON keys into IRIs, and nested objects without <code>@id</code> become blank nodes. It's most often used to put schema.org data in web pages for search engines to read. Finally, <strong>RDF/XML</strong> is RDF's first official syntax. The same content spreads out long in XML tags, and today you mostly meet it in old tools or <code>.owl</code> ontology files.</p>
+<pre><code>&lt;foaf:Person rdf:about="https://example.org/alice"&gt;
+  &lt;foaf:name&gt;Alice&lt;/foaf:name&gt;
+  &lt;foaf:age rdf:datatype="http://www.w3.org/2001/XMLSchema#integer"&gt;31&lt;/foaf:age&gt;
+  &lt;foaf:knows rdf:resource="https://example.org/bob"/&gt;
+  ...</code></pre>
+    <p>The four files look nothing alike, but a parser reads <strong>the same 11 triples</strong> out of each. We check that in code below.</p>
+
+    <h2>Reading it with rdflib</h2>
+    <p>Python 3.9 or later, rdflib 7. Since rdflib 6, JSON-LD needs no separate install.</p>
+<pre><code>pip install rdflib</code></pre>
+    <p>Read Turtle, write it out in other syntaxes, read it back and check it's the same graph.</p>
+<pre><code>from rdflib import Graph, Literal, Namespace
+from rdflib.compare import isomorphic
+from rdflib.namespace import FOAF, RDF
+
+ttl = """
+@prefix ex:   &lt;https://example.org/&gt; .
+@prefix foaf: &lt;http://xmlns.com/foaf/0.1/&gt; .
+
+ex:alice a foaf:Person ;
+    foaf:name "Alice" ;
+    foaf:age 31 ;
+    foaf:knows ex:bob , ex:carol .
+
+ex:bob a foaf:Person ;
+    foaf:name "Bob"@en , "밥"@ko ;
+    ex:address [ ex:city "Seoul" ; ex:zip "04524" ] .
+"""
+
+g = Graph().parse(data=ttl, format="turtle")
+print(len(g))                                    # 11
+
+print(g.serialize(format="nt"))                  # N-Triples
+print(g.serialize(format="json-ld", indent=2))   # JSON-LD
+print(g.serialize(format="xml"))                 # RDF/XML
+
+g2 = Graph().parse(data=g.serialize(format="json-ld"), format="json-ld")
+print(isomorphic(g, g2))                         # True: same graph even with different blank node labels</code></pre>
+    <p>Now look at a value's type, add triples and run one SPARQL query.</p>
+<pre><code>EX = Namespace("https://example.org/")
+
+age = g.value(subject=EX.alice, predicate=FOAF.age)
+print(age, age.datatype)                         # 31 http://www.w3.org/2001/XMLSchema#integer
+
+g.add((EX.carol, RDF.type, FOAF.Person))
+g.add((EX.carol, FOAF.name, Literal("Carol")))   # string without a language tag
+
+q = """
+PREFIX foaf: &lt;http://xmlns.com/foaf/0.1/&gt;
+SELECT ?name ?friendName WHERE {
+  ?p foaf:name ?name ;
+     foaf:knows ?f .
+  ?f foaf:name ?friendName .
+  FILTER (lang(?friendName) = "" || lang(?friendName) = "ko")
+}
+"""
+for row in g.query(q):
+    print(row.name, "→", row.friendName)         # Alice → 밥 / Alice → Carol (order may vary)</code></pre>
+    <p>SPARQL puts variables (<code>?name</code>) into triple patterns and finds the matching spots in a graph. The three pattern lines above describe a small graph shape, "?p named ?name knows ?f, and ?f is named ?friendName", and every spot matching that shape is returned. Part 2 covers the syntax in detail.</p>
+    <div class="callout warn-box"><span class="label">If parsing fails</span><p>It's usually a missing <code>.</code> at the end of a sentence, an undeclared prefix, or a missing <code>/</code> at the end of a prefix IRI. Look at the sentence just before the line number in the error first.</p></div>
+
+    <h2>How it differs from relational databases and property graphs</h2>
+    <p>Moving the same data into a relational database and a property graph (a graph database model that attaches properties to nodes and relationships; Neo4j is the best known) shows the differences.</p>
+<pre><code>-- relational: a table for multilingual names, relationships, addresses
+person(id, age)                      (alice, 31)
+person_name(person_id, name, lang)   (alice, 'Alice', NULL), (bob, 'Bob', 'en'), (bob, '밥', 'ko')
+knows(person_id, friend_id)          (alice, bob), (alice, carol)
+
+// property graph (Neo4j Cypher): properties go straight onto relationships too
+CREATE (a:Person {id:'alice', name:'Alice', age:31}),
+       (b:Person {id:'bob', name:'Bob'}),
+       (a)-[:KNOWS {since: 2020}]-&gt;(b)</code></pre>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Aspect</th><th>RDF</th><th>Relational DB</th><th>Property graph</th></tr></thead>
+      <tbody>
+        <tr><td>Basic unit</td><td>Triple</td><td>Row</td><td>Nodes, relationships and their properties</td></tr>
+        <tr><td>Identifiers</td><td>Global IRIs</td><td>Primary keys within a table</td><td>IDs within the database</td></tr>
+        <tr><td>Schema</td><td>Optional; meaning shared through public vocabularies</td><td>Must be defined first</td><td>Mostly loose</td></tr>
+        <tr><td>Properties on relationships</td><td>Needs a separate mechanism (named graphs etc.)</td><td>Add a column to the join table</td><td>Directly</td></tr>
+        <tr><td>Merging sources</td><td>Combine the triples and you're done; same IRIs connect automatically</td><td>Needs schema mapping</td><td>Needs ID mapping</td></tr>
+        <tr><td>Query language</td><td>SPARQL (W3C standard)</td><td>SQL</td><td>Cypher, GQL (2024 ISO standard)</td></tr>
+        <tr><td>Typical use</td><td>Public knowledge graphs like Wikidata, metadata, bio and medical ontologies</td><td>Most business systems</td><td>Recommendations, fraud detection, path analysis</td></tr>
+      </tbody>
+    </table></div>
+    <p>Business data with a stable structure where transactions matter belongs in a relational database; analysis that follows relationships deep within one organization suits a property graph; and when you <strong>keep merging data from different sources and need to share meaning with the outside</strong>, RDF fits. Within RDF, use Turtle for files written by hand and kept in Git, N-Triples for bulk dumps and loads (N-Quads if you need named graphs too), and JSON-LD for the web and APIs.</p>
+
+    <h2>Using it for a dataset metadata graph</h2>
+    <p>Back to the opening scenario: with DCAT and Dublin Core (W3C vocabularies for data catalogs) and PROV (for provenance), you can write it like this.</p>
+<pre><code>@prefix dcat:    &lt;http://www.w3.org/ns/dcat#&gt; .
+@prefix dcterms: &lt;http://purl.org/dc/terms/&gt; .
+@prefix prov:    &lt;http://www.w3.org/ns/prov#&gt; .
+@prefix ex:      &lt;https://data.example.org/id/&gt; .
+
+ex:orders a dcat:Dataset ;
+    dcterms:title "주문"@ko , "Orders"@en ;
+    dcterms:publisher ex:commerce ;
+    prov:wasDerivedFrom ex:payments ;
+    dcat:distribution [ a dcat:Distribution ; dcat:accessURL &lt;s3://logs/curated/orders/&gt; ] .</code></pre>
+    <p class="caption">Domains and paths are fictional.</p>
+    <p>Build converters that turn team A's DB, team B's sheet and team C's JSON into triples of this shape, give the same dataset the same IRI, and the three sources become one graph by themselves. Here's what to decide.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Decision</th><th>Guideline</th></tr></thead>
+      <tbody>
+        <tr><td>IRI rule</td><td>Fix one stable rule under a domain your organization controls, like <code>/id/dataset/{name}</code>, and generate IRIs in only one function. Using a database's numeric keys breaks when systems change</td></tr>
+        <tr><td>Vocabulary</td><td>Before inventing a predicate, check DCAT, Dublin Core, PROV, schema.org and SKOS</td></tr>
+        <tr><td>Separating sources</td><td>Put each team's converted output in its own named graph (a named subgraph) so you know where each triple came from and can reload one source wholesale</td></tr>
+        <tr><td>Storage</td><td>A few files are fine with rdflib. Millions of triples or many people querying call for a triple store (Apache Jena Fuseki, GraphDB, Virtuoso, Oxigraph, Amazon Neptune and others)</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>Common mistakes</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Symptom</th><th>Cause</th><th>Fix</th></tr></thead>
+      <tbody>
+        <tr><td>IRIs come out glued together like <code>https://example.orgalice</code></td><td>The prefix declaration is missing its trailing <code>/</code> or <code>#</code></td><td>Always end prefix IRIs with <code>/</code> or <code>#</code></td></tr>
+        <tr><td>The same dataset appears twice in the graph</td><td>IRIs mixing http and https, trailing slashes, letter case</td><td>Generate IRIs in a single function</td></tr>
+        <tr><td><code>FILTER(?age &gt; 30)</code> matches nothing</td><td>Age was stored as the string <code>"31"</code></td><td>Use typed literals for numbers and dates</td></tr>
+        <tr><td><code>?x foaf:name "Bob"</code> finds 0 results</td><td>The stored value is <code>"Bob"@en</code>, a different literal</td><td>Compare with <code>FILTER(str(?n) = "Bob")</code> or match the language tag</td></tr>
+        <tr><td>The same thing multiplies with every reload</td><td>Things that should be referable were made blank nodes, creating new nodes on each load</td><td>Use IRIs for things you refer to or update; blank nodes only for value bundles</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>Self-check</h2>
+    <details class="qa"><summary>Q. You saved the same graph as Turtle and as JSON-LD. Are the two files the same data?</summary><p>If the triple sets a parser reads from them are equal, yes. Syntax is just appearance; only blank node labels may differ. rdflib's <code>isomorphic</code> checks this.</p></details>
+    <details class="qa"><summary>Q. How many triples is <code>ex:bob foaf:name "Bob"@en , "밥"@ko ; a foaf:Person .</code>?</summary><p>Three. The <code>,</code> gives two names, and the <code>;</code> adds one more with <code>rdf:type</code>.</p></details>
+    <details class="qa"><summary>Q. You want to attach a population to the city "Seoul". How should you write it?</summary><p>A literal can't be a subject, so the city has to become a thing. Create an IRI like <code>ex:city/seoul</code> and write the name "Seoul" and the population as properties of that IRI.</p></details>
+    <details class="qa"><summary>Q. After merging three sources, the same person appears twice. What do you check first?</summary><p>Whether both sources gave that person the same IRI. RDF treats different IRIs as different things. Check spelling, http/https and trailing slashes; things created as blank nodes don't merge either.</p></details>
+    <details class="qa"><summary>Q. Why is N-Triples better than Turtle for loading hundreds of millions of triples?</summary><p>Each N-Triples line is a complete triple, so a file can be split at any line and read in parallel. Turtle needs earlier context (prefix declarations, <code>;</code> and <code>,</code>) to interpret what follows.</p></details>
+
+    <h2>Summary</h2>
+    <div class="summary"><ul>
+      <li>RDF is a data model (a graph of subject-predicate-object triples); Turtle is one syntax for writing it.</li>
+      <li>Because things and predicates get global IRIs and every fact has the same shape, data from different sources can be combined just by combining triples.</li>
+      <li>Objects can be IRIs, blank nodes or literals, and a literal is text paired with a type (or a language tag).</li>
+      <li>The same graph can be written as Turtle (editing), N-Triples (bulk processing), JSON-LD (web, APIs) or RDF/XML (legacy), with identical content.</li>
+      <li>Part 2 queries this graph properly with SPARQL, infers unstated facts with RDFS/OWL, and checks quality with SHACL.</li>
+    </ul></div>
+
+    <h3>Glossary</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Term</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Data model / serialization format</td><td>What shape to think of data in (RDF) / the syntax for writing that shape as text or bytes (Turtle)</td></tr>
+        <tr><td>Triple</td><td>A three-slot sentence: subject, predicate, object</td></tr>
+        <tr><td>IRI / URI / URL</td><td>An identifier allowing Unicode / an identifier / one that points to an actual location</td></tr>
+        <tr><td>Prefix / namespace</td><td>An abbreviation used within a file (<code>foaf:</code>) / the leading part shared by IRIs</td></tr>
+        <tr><td>Literal</td><td>A value made of text paired with a datatype (or language tag)</td></tr>
+        <tr><td>Blank node</td><td>An unnamed thing meaningful only within one graph. Doesn't connect when merging</td></tr>
+        <tr><td>Vocabulary</td><td>A public bundle of predicates and classes (FOAF, DCAT, schema.org etc.)</td></tr>
+        <tr><td>Named graph / dataset</td><td>A named subgraph / a bundle of several such graphs. Written as N-Quads or TriG</td></tr>
+        <tr><td>Property graph</td><td>A graph model attaching properties to nodes and relationships (Neo4j etc.)</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>References</h3>
+    <ul>
+      <li><a href="https://www.w3.org/TR/rdf11-concepts/">W3C: RDF 1.1 Concepts and Abstract Syntax</a></li>
+      <li><a href="https://www.w3.org/TR/turtle/">W3C: RDF 1.1 Turtle</a>, <a href="https://www.w3.org/TR/n-triples/">N-Triples</a>, <a href="https://www.w3.org/TR/json-ld11/">JSON-LD 1.1</a></li>
+      <li><a href="https://rdflib.readthedocs.io/">rdflib documentation</a></li>
+      <li><a href="https://www.w3.org/TR/vocab-dcat-3/">W3C: DCAT Version 3</a></li>
+    </ul>
+    <p class="caption">The W3C is working on RDF 1.2 (including triple terms, sentences about sentences). This post is based on the widely used RDF 1.1.</p>
+
+    <nav class="series-pager" aria-label="Previous and next part">
+      <a class="next" href="../rdf-sparql-owl-shacl/"><span>Part 2 →</span>Querying, reasoning, validating</a>
+    </nav>
+  </main>
+  <footer class="site-footer">naelog · dev</footer>
+  <script src="../../../assets/edit.js"></script>
+</body>
+</html>

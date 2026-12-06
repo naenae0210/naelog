@@ -1,0 +1,409 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Why Parquet is faster than CSV: a file format that stores by column · naelog</title>
+  <meta name="description" content="Keep logs in CSV and every query reads the whole file; keep them in Parquet and it reads only what it needs. We trace the difference from byte order on disk to row groups, the footer and predicate pushdown, opening the file with pyarrow." />
+  <!-- 홈 목록에 쓰이는 정보 -->
+  <meta name="post:log" content="dev" />
+  <meta name="post:date" content="2026-12-06" />
+  <meta name="post:series" content="Data Formats" />
+  <meta name="post:part" content="1" />
+  <meta name="post:category" content="Data" />
+  <meta name="post:tags" content="Parquet, File formats, pyarrow, Data lake" />
+  <link rel="stylesheet" href="../../../assets/naedevlog.css" />
+  <link rel="alternate" hreflang="ko" href="../../../posts/data-format-parquet/" />
+  <script src="../../../assets/site.js"></script>
+  <style>
+    /* 설명이 긴 표는 칸 안에서 줄바꿈한다 */
+    .table-wrap td:not(.num) { white-space: normal; min-width: 7em; }
+    .table-wrap th { white-space: nowrap; }
+    /* 셀프 체크: 답은 접어 둔다 */
+    details.qa { border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px; margin: 0 0 12px; }
+    details.qa summary { cursor: pointer; font-weight: 600; color: var(--text); }
+    details.qa[open] summary { margin-bottom: 10px; }
+    details.qa p { margin: 0; color: var(--sub); }
+  </style>
+</head>
+<body>
+  <header class="site-header"><div class="inner">
+    <a class="logo" href="../../">naelog</a>
+    <nav class="nav">
+      <a href="../../dev/" aria-current="page">dev</a>
+      <a href="../../book/">book</a>
+      <a href="../../scrap/">scrap</a>
+    </nav>
+  </div></header>
+
+  <main class="wrap">
+    <div class="category">Data Formats · Part 1</div>
+    <h1>Why Parquet is faster than CSV: a file format that stores by column</h1>
+    <p class="lead">Keep the same logs in CSV and every query reads the whole file; keep them in Parquet and the query picks out only what it needs. The difference comes from the order in which bytes sit on disk. We open the file and see for ourselves.</p>
+    <div class="post-meta">
+      <span>2026.12.06</span><span class="dot"></span><span>16 min</span>
+      <span class="tag">Parquet</span><span class="tag">File formats</span><span class="tag">pyarrow</span><span class="tag">Data lake</span>
+    </div>
+
+    <nav class="series" aria-label="Data formats series">
+      <div class="series-label">Data format notes · 3 parts</div>
+      <a href="../data-format-parquet/" aria-current="page"><span>Part 1 · reading now</span>From CSV to Parquet<small>Why Parquet is faster than CSV</small></a>
+      <a href="../data-format-arrow-iceberg/"><span>Part 2</span>Arrow and table formats<small>Columns in memory, tables over files</small></a>
+      <a href="../data-format-ml/"><span>Part 3</span>Training data formats<small>Why Parquet alone isn't enough for training data</small></a>
+    </nav>
+
+    <p>Say you take over a pipeline where service logs pile up in S3 (AWS object storage), get processed with Spark (an engine that splits big data across many servers) and are queried with Athena (an AWS service that runs SQL directly on files in S3). Every file in the folder ends in <code>.parquet</code>. To answer "why not just CSV?", we have to go down to the order in which data is laid out inside the file.</p>
+
+    <div class="callout info"><span class="label">In plain terms · report cards and subject rosters</span>
+      <p>There are two ways to store the grades of 30 students.</p>
+      <ul>
+        <li><strong>A stack of report cards, one per student</strong>: each sheet holds every subject for one student. Handy for "show me Jane's grades". This is how CSV works.</li>
+        <li><strong>Rosters, one per subject</strong>: each sheet holds one subject for every student. "The class average in math" needs only the math sheet. This is how Parquet works.</li>
+      </ul>
+      <p>Log analysis almost always scans a few columns end to end ("overall average", "count per country"), so rosters win. The analogy breaks in one place: real Parquet doesn't write one roster for the whole file. It cuts students into <strong>batches of tens of thousands to millions</strong> and writes rosters per batch. That middle structure is the row group we'll meet below.</p>
+    </div>
+
+    <h2>Results first: same logs, two files</h2>
+    <p>Six lines of logs in CSV look like this.</p>
+<pre><code>ts,user_id,country,status,latency_ms
+2026-12-01T09:00:00,7,KR,200,120
+2026-12-01T09:00:01,3,US,500,830
+2026-12-01T09:00:02,7,KR,200,95
+2026-12-01T09:00:03,12,JP,200,140
+2026-12-01T09:00:04,3,KR,404,60
+2026-12-01T09:00:05,7,KR,200,110</code></pre>
+    <p>Save the same data as Parquet and a summary like this is attached at the end of the file (it is binary in reality; written out here for readability, and the positions are illustrative).</p>
+<pre><code># footer at the end of the file
+schema     ts: timestamp, user_id: int64, country: string, status: int64, latency_ms: int64
+row group 0 (6 rows)
+  ts          bytes 4~61       min 09:00:00  max 09:00:05
+  country     bytes 140~171    min "JP"      max "US"      encoding: dictionary (KR, US, JP)
+  status      bytes 172~205    min 200       max 500
+  latency_ms  bytes 206~259    min 60        max 830</code></pre>
+    <p>CSV only knows "characters joined by commas". Parquet knows <strong>where each column is, what type it is and what range its values span</strong>. For "average latency per country", CSV has to read all six lines and split them on commas, while Parquet reads only the positions of country and latency_ms. For "rows with status 600 or more", Parquet sees max 500 and finishes without reading a single byte of data. Let's see why, step by step.</p>
+
+    <h2>What goes wrong when you pile up CSV</h2>
+    <p>CSV and JSON Lines (one JSON object per line) can be opened by humans and written from any language, so they are the easiest choice when you start collecting logs. The pain shows up when data grows and analysis begins.</p>
+    <ul>
+      <li><strong>You read columns you don't need.</strong> Every line mixes all columns, so even if you need 2 out of 200, you read and parse all 200.</li>
+      <li><strong>There is no way to skip.</strong> Nothing in the file tells you which part lacks the values you want, so you read from start to end.</li>
+      <li><strong>There are no types.</strong> Whether <code>120</code> is a number or a string is guessed on every read, and a wrong guess turns <code>007</code> into <code>7</code>.</li>
+      <li><strong>It's big.</strong> <code>KR</code> is written a million times. Gzipping the whole file shrinks it, but then you can't start reading from the middle, so many servers can't split the work.</li>
+    </ul>
+    <p>Athena <strong>charges by bytes scanned</strong>, so this pain is literally a cost. Twitter and Cloudera built Parquet together in 2013 to solve it. It brought the column storage from Google's 2010 Dremel paper into the Hadoop ecosystem and is now an Apache Software Foundation project.</p>
+
+    <h2>Two ways to flatten a table</h2>
+    <p>A table is two-dimensional, but a file is a one-dimensional line of bytes. So you have to choose an order for flattening it. Writing one whole row and then the next is <strong>row-oriented</strong> (CSV, JSON, Avro, most transactional databases). Writing one whole column and then the next is <strong>column-oriented</strong> (Parquet, ORC, analytical databases).</p>
+    <figure class="figure">
+      <svg viewBox="0 0 700 212" role="img" aria-label="The same three rows laid out row-oriented and column-oriented. In column layout the country values sit together" font-family="Pretendard Variable, Pretendard, sans-serif">
+        <!-- 강조 #3182f6 / 보조 #90c2ff / 회색 #b0b8c1 / 박스 fill #fff stroke #e5e8eb / 글씨 #191f28 #4e5968 #8b95a1 -->
+        <text x="26" y="22" fill="#191f28" font-size="13" font-weight="700">Row-oriented: write a whole row, then the next</text>
+        <g font-size="12" text-anchor="middle">
+          <rect x="26" y="32" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="51" y="54" fill="#4e5968">09:00</text>
+          <rect x="80" y="32" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="105" y="54" fill="#4e5968">7</text>
+          <rect x="134" y="32" width="50" height="34" rx="5" fill="#3182f6"/><text x="159" y="54" fill="#fff">KR</text>
+          <rect x="188" y="32" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="213" y="54" fill="#4e5968">200</text>
+          <rect x="242" y="32" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="267" y="54" fill="#4e5968">09:01</text>
+          <rect x="296" y="32" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="321" y="54" fill="#4e5968">3</text>
+          <rect x="350" y="32" width="50" height="34" rx="5" fill="#3182f6"/><text x="375" y="54" fill="#fff">US</text>
+          <rect x="404" y="32" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="429" y="54" fill="#4e5968">500</text>
+          <rect x="458" y="32" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="483" y="54" fill="#4e5968">09:02</text>
+          <rect x="512" y="32" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="537" y="54" fill="#4e5968">7</text>
+          <rect x="566" y="32" width="50" height="34" rx="5" fill="#3182f6"/><text x="591" y="54" fill="#fff">KR</text>
+          <rect x="620" y="32" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="645" y="54" fill="#4e5968">200</text>
+        </g>
+        <g fill="none" stroke="#b0b8c1" stroke-width="1.5">
+          <path d="M26 72 v6 h212 v-6"/><path d="M242 72 v6 h212 v-6"/><path d="M458 72 v6 h212 v-6"/>
+        </g>
+        <g font-size="12" fill="#8b95a1" text-anchor="middle">
+          <text x="132" y="94">Row 1</text><text x="348" y="94">Row 2</text><text x="564" y="94">Row 3</text>
+        </g>
+
+        <text x="26" y="124" fill="#191f28" font-size="13" font-weight="700">Column-oriented: write a whole column, then the next</text>
+        <g font-size="12" text-anchor="middle">
+          <rect x="26" y="134" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="51" y="156" fill="#4e5968">09:00</text>
+          <rect x="80" y="134" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="105" y="156" fill="#4e5968">09:01</text>
+          <rect x="134" y="134" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="159" y="156" fill="#4e5968">09:02</text>
+          <rect x="188" y="134" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="213" y="156" fill="#4e5968">7</text>
+          <rect x="242" y="134" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="267" y="156" fill="#4e5968">3</text>
+          <rect x="296" y="134" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="321" y="156" fill="#4e5968">7</text>
+          <rect x="350" y="134" width="50" height="34" rx="5" fill="#3182f6"/><text x="375" y="156" fill="#fff">KR</text>
+          <rect x="404" y="134" width="50" height="34" rx="5" fill="#3182f6"/><text x="429" y="156" fill="#fff">US</text>
+          <rect x="458" y="134" width="50" height="34" rx="5" fill="#3182f6"/><text x="483" y="156" fill="#fff">KR</text>
+          <rect x="512" y="134" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="537" y="156" fill="#4e5968">200</text>
+          <rect x="566" y="134" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="591" y="156" fill="#4e5968">500</text>
+          <rect x="620" y="134" width="50" height="34" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="645" y="156" fill="#4e5968">200</text>
+        </g>
+        <g fill="none" stroke="#b0b8c1" stroke-width="1.5">
+          <path d="M26 174 v6 h158 v-6"/><path d="M188 174 v6 h158 v-6"/><path d="M350 174 v6 h158 v-6"/><path d="M512 174 v6 h158 v-6"/>
+        </g>
+        <g font-size="12" fill="#8b95a1" text-anchor="middle">
+          <text x="105" y="196">ts</text><text x="267" y="196">user_id</text><text x="429" y="196">country</text><text x="591" y="196">status</text>
+        </g>
+      </svg>
+      <figcaption>To read only country, the row layout skips around three places; the column layout reads one contiguous block.</figcaption>
+    </figure>
+    <p>Columns win three ways in analysis. You read only the blocks of the columns you need (projection); similar values sit together in a column, so they compress well; and values of the same type sit contiguously, so the CPU can use instructions that compute many values at once (SIMD).</p>
+    <p>There is a price. Reading a whole row means collecting one cell from each of five column blocks, and appending a row means touching all five. So a Parquet file is <strong>never modified once written</strong>, and rows are written in batches instead of one at a time. That is why transactional databases that look up and update single orders are still row-oriented.</p>
+
+    <h2>Inside a Parquet file: row group, column chunk, page, footer</h2>
+    <p>A Parquet file is split in layers from the outside in. The file holds row groups, a row group holds column chunks, a column chunk holds pages, and at the very end sits the footer, the map of all of it.</p>
+    <figure class="figure">
+      <svg viewBox="0 0 700 316" role="img" aria-label="Parquet file layout: PAR1, row group, column chunk, page, footer, footer length and PAR1" font-family="Pretendard Variable, Pretendard, sans-serif">
+        <!-- 강조 #3182f6 / 보조 #90c2ff / 회색 #b0b8c1 / 박스 fill #fff stroke #e5e8eb / 글씨 #191f28 #4e5968 #8b95a1 -->
+        <rect x="20" y="8" width="380" height="26" rx="5" fill="#f2f4f6" stroke="#d1d6db"/>
+        <text x="210" y="26" fill="#4e5968" font-size="12" text-anchor="middle">PAR1 (4-byte magic number)</text>
+
+        <rect x="20" y="42" width="380" height="118" rx="8" fill="#fff" stroke="#e5e8eb"/>
+        <text x="32" y="62" fill="#191f28" font-size="13" font-weight="700">Row group 0 (rows 0 ~ 19,999)</text>
+        <g font-size="12" text-anchor="middle">
+          <rect x="32" y="72" width="84" height="78" rx="6" fill="#fff" stroke="#d1d6db"/><text x="74" y="88" fill="#4e5968">ts</text>
+          <rect x="124" y="72" width="84" height="78" rx="6" fill="#fff" stroke="#d1d6db"/><text x="166" y="88" fill="#4e5968">user_id</text>
+          <rect x="216" y="72" width="84" height="78" rx="6" fill="#fff" stroke="#d1d6db"/><text x="258" y="88" fill="#4e5968">country</text>
+          <rect x="308" y="72" width="84" height="78" rx="6" fill="#fff" stroke="#d1d6db"/><text x="350" y="88" fill="#4e5968">status …</text>
+        </g>
+        <g fill="#90c2ff">
+          <rect x="40" y="96" width="68" height="14" rx="3"/><rect x="40" y="114" width="68" height="14" rx="3"/><rect x="40" y="132" width="68" height="12" rx="3"/>
+          <rect x="132" y="96" width="68" height="14" rx="3"/><rect x="132" y="114" width="68" height="14" rx="3"/><rect x="132" y="132" width="68" height="12" rx="3"/>
+          <rect x="224" y="96" width="68" height="14" rx="3"/><rect x="224" y="114" width="68" height="14" rx="3"/>
+          <rect x="316" y="96" width="68" height="14" rx="3"/><rect x="316" y="114" width="68" height="14" rx="3"/>
+        </g>
+
+        <rect x="20" y="168" width="380" height="34" rx="8" fill="#fff" stroke="#e5e8eb"/>
+        <text x="32" y="190" fill="#4e5968" font-size="13">Row groups 1, 2, … (same structure)</text>
+
+        <rect x="20" y="210" width="380" height="58" rx="8" fill="#3182f6"/>
+        <text x="32" y="232" fill="#fff" font-size="13" font-weight="700">Footer (FileMetaData)</text>
+        <text x="32" y="254" fill="#fff" font-size="12">schema · offsets · per-column min/max · codecs</text>
+
+        <rect x="20" y="276" width="380" height="26" rx="5" fill="#f2f4f6" stroke="#d1d6db"/>
+        <text x="210" y="294" fill="#4e5968" font-size="12" text-anchor="middle">footer length (4 bytes) + PAR1</text>
+
+        <g stroke="#b0b8c1" stroke-width="1.5" fill="none">
+          <path d="M400 80 H420"/><path d="M300 103 H420"/><path d="M400 236 H420"/><path d="M400 289 H420"/>
+        </g>
+        <g font-size="12" fill="#4e5968">
+          <text x="428" y="76">column chunk: one column within</text>
+          <text x="428" y="92">a row group, contiguous on disk</text>
+          <text x="428" y="108">page: unit of encoding and compression</text>
+          <text x="428" y="232">readers read this first and pick</text>
+          <text x="428" y="248">out only the blocks they need</text>
+          <text x="428" y="294">reading starts from the last 8 bytes</text>
+        </g>
+      </svg>
+      <figcaption>Reading starts at the end of the file. The footer says where each column is and what range its values span.</figcaption>
+    </figure>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Unit</th><th>What it is</th><th>What it's for</th></tr></thead>
+      <tbody>
+        <tr><td>Row group</td><td>A horizontal batch of rows. It has every column, so it forms complete rows on its own</td><td>The unit many servers split work by, and the unit skipped as a whole</td></tr>
+        <tr><td>Column chunk</td><td>The values of one column within one row group, contiguous on disk</td><td>Fetch just the needed column in one range read</td></tr>
+        <tr><td>Page</td><td>A slice of a column chunk, usually around 1MiB</td><td>The unit encoding and compression are applied to</td></tr>
+        <tr><td>Footer</td><td>Metadata at the end of the file (schema, offsets and sizes of each block, per-column min/max and null counts, encodings, codecs)</td><td>The map that decides what to read and what to skip</td></tr>
+      </tbody>
+    </table></div>
+    <p>The default row group size depends on the tool. The Java implementation Spark uses targets around 128MiB in bytes; pyarrow counts rows (about a million by default in recent versions; it varies by version).</p>
+    <p>The footer sits at the <strong>end</strong> rather than the start because of write order. The offsets and min/max of each block are only known after the data is written, so data streams out first and the map is attached last. Readers go the other way: read the last 8 bytes of the file (4-byte footer length plus <code>PAR1</code>), jump back that far to read the footer, then fetch only the byte ranges of the blocks they need. S3 lets you request a specific byte range of a file, so this works as is.</p>
+    <p>The schema has two layers: how bytes are written on disk (INT32, INT64, DOUBLE, BYTE_ARRAY and so on) and how to interpret them (STRING, DATE, TIMESTAMP, DECIMAL and so on). A string is "a BYTE_ARRAY read as STRING".</p>
+
+    <h3>Write values short, then shrink them again</h3>
+    <p>Values go into a page in two steps. First <strong>encoding</strong> uses the meaning of the values to write them more compactly, then <strong>compression</strong> squeezes the byte patterns once more.</p>
+<pre><code>Dictionary encoding   country: KR US KR JP KR KR
+                      dictionary  0=KR 1=US 2=JP   ← stored once
+                      values      0  1  0  2  0  0  ← 2 bits are enough
+
+RLE (run-length)      status: 200 200 200 200 500 200 200 200
+                      →  (200 × 4) (500 × 1) (200 × 3)
+
+Delta (differences)   ts: 1000 1001 1003 1004
+                      →  1000 +1 +2 +1</code></pre>
+    <p>Columns with few distinct values (country, status code) shrink well with dictionary encoding; sorted timestamps or IDs shrink well with delta encoding, which stores differences. pyarrow and Spark turn dictionary encoding on by default, and fall back to plain values for a column when its dictionary grows too large.</p>
+    <p>Compression is applied per page, so you can decompress only the pages you need without inflating the whole file. That is the biggest difference from gzipping a CSV file as a whole.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Codec</th><th>Traits</th><th>When</th></tr></thead>
+      <tbody>
+        <tr><td>Snappy</td><td>Fast, average ratio. Default in pyarrow and Spark</td><td>A safe starting point</td></tr>
+        <tr><td>ZSTD</td><td>Smaller than Snappy and still fast to decompress. Tunable levels</td><td>Data kept long and scanned often</td></tr>
+        <tr><td>GZIP</td><td>Good ratio but slow</td><td>Compatibility with old tools</td></tr>
+      </tbody>
+    </table></div>
+    <p class="caption">Defaults can change between libraries and versions.</p>
+
+    <h3>Skipping with the footer's min/max</h3>
+    <p>The per-column min/max in the footer is what makes "skip without reading" possible. With the file we build in the hands-on section below (100,000 rows at one per second, 20,000 rows per row group), each row group covers about 5 hours 33 minutes.</p>
+<pre><code>query: WHERE ts &gt;= '2026-12-02 03:00'
+
+row group 0   ts 12-01 00:00 ~ 05:33   → out of range, skip
+row group 1   ts 12-01 05:33 ~ 11:06   → skip
+row group 2   ts 12-01 11:06 ~ 16:39   → skip
+row group 3   ts 12-01 16:40 ~ 22:13   → skip
+row group 4   ts 12-01 22:13 ~ 12-02 03:46 → may match, read only this one</code></pre>
+    <p>Pushing the filter condition (predicate) down to the layer that reads data and letting statistics decide is called <strong>predicate pushdown</strong>. Recent versions of the format also support page-level statistics and Bloom filters (a small structure that quickly tells you a value is "definitely not here"), but how far each engine uses them varies.</p>
+    <div class="callout warn-box"><span class="label">Watch out · skipping needs sorted data</span><p>Skipping with min/max only works when the data is clustered by that column. If values are shuffled like status, every row group's range becomes 200~500, so filtering <code>status = 500</code> skips nothing. That's why writing data sorted by the columns you filter on matters.</p></div>
+
+    <h2>Opening it with pyarrow</h2>
+    <p>This runs on Python 3.9 or later. Run the blocks below in order in one session.</p>
+<pre><code>pip install pyarrow pandas</code></pre>
+    <p>Build 100,000 time-ordered log rows and save them as Parquet and as CSV. The data is cut into 20,000-row groups on purpose so that there are several row groups.</p>
+<pre><code>import datetime as dt
+import os
+import random
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+random.seed(0)
+n = 100_000
+start = dt.datetime(2026, 12, 1)
+
+table = pa.table({
+    "ts":         [start + dt.timedelta(seconds=i) for i in range(n)],
+    "user_id":    [random.randint(1, 5000) for _ in range(n)],
+    "country":    [random.choice(["KR", "US", "JP"]) for _ in range(n)],
+    "status":     [random.choice([200] * 8 + [404, 500]) for _ in range(n)],
+    "latency_ms": [random.randint(5, 900) for _ in range(n)],
+})
+
+pq.write_table(table, "logs.parquet", row_group_size=20_000, compression="zstd")
+table.to_pandas().to_csv("logs.csv", index=False)
+
+for f in ["logs.csv", "logs.parquet"]:
+    print(f, round(os.path.getsize(f) / 1024 / 1024, 2), "MiB")</code></pre>
+    <p>Same data, but the Parquet file comes out several times smaller. The exact ratio depends on the shape of the data and the codec, so it isn't stated here. Now read it.</p>
+<pre><code># read only the columns you need (projection)
+t = pq.read_table("logs.parquet", columns=["country", "latency_ms"])
+print(t.group_by("country").aggregate([("latency_ms", "mean")]))
+
+# filter on a condition (predicate pushdown): only row group 4 is read
+late = pq.read_table("logs.parquet", filters=[("ts", "&gt;=", dt.datetime(2026, 12, 2, 3, 0))])
+print(late.num_rows)</code></pre>
+    <p>Finally, open the footer directly. This is the heart of the exercise.</p>
+<pre><code>pf = pq.ParquetFile("logs.parquet")
+print(pf.metadata)          # rows, row groups, writer, format version
+print(pf.schema)            # on-disk types and logical types
+
+# per-column info for row group 0
+rg = pf.metadata.row_group(0)
+for i in range(rg.num_columns):
+    c = rg.column(i)
+    print(c.path_in_schema, c.compression, c.encodings,
+          c.total_compressed_size, "/", c.total_uncompressed_size, "B")
+
+# min/max per row group: ts doesn't overlap, status is the same everywhere
+names = pf.schema_arrow.names
+for col in ["ts", "status"]:
+    j = names.index(col)
+    for k in range(pf.num_row_groups):
+        s = pf.metadata.row_group(k).column(j).statistics
+        print(col, k, s.min, s.max)
+
+# the first and last bytes of the file
+with open("logs.parquet", "rb") as f:
+    head = f.read(4)
+    f.seek(-8, os.SEEK_END)
+    tail = f.read(8)
+print(head, tail[4:], int.from_bytes(tail[:4], "little"), "B")   # b'PAR1' b'PAR1' footer length</code></pre>
+    <p>If <code>RLE_DICTIONARY</code> shows up in the country column's encodings, dictionary encoding was applied. In the per-row-group statistics, the ts ranges follow one another, while all five status entries read <code>200 500</code>. This is where the warning above turns into numbers.</p>
+    <div class="callout info"><span class="label">Other tools</span><p>If you prefer SQL, use DuckDB (an analytical database that runs inside Python with nothing to set up). After <code>pip install duckdb</code>, running <code>duckdb.sql("SELECT * FROM parquet_metadata('logs.parquet')").show()</code> prints row groups and per-column statistics as a table.</p></div>
+
+    <h2>How it differs from Avro, ORC and Arrow</h2>
+    <p>These formats all solve the same problem: storing and exchanging tabular data as files.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Format</th><th>Layout</th><th>Good at</th><th>Schema</th><th>Human-readable</th><th>Typical use</th></tr></thead>
+      <tbody>
+        <tr><td>CSV</td><td>Rows, text</td><td>Opens anywhere</td><td>None</td><td>Yes</td><td>Spreadsheets, small exchange files</td></tr>
+        <tr><td>JSON Lines</td><td>Rows, text</td><td>Nested data, events whose shape changes often</td><td>Implicit per line</td><td>Yes</td><td>API responses, raw logs</td></tr>
+        <tr><td>Avro</td><td>Rows, binary</td><td>Fast single-record writes, robust schema changes</td><td>Stored in file header</td><td>No</td><td>Streaming such as Kafka</td></tr>
+        <tr><td>ORC</td><td>Columns, binary</td><td>Analytical reads, built-in indexes</td><td>Stored in file</td><td>No</td><td>Hive-centered warehouses</td></tr>
+        <tr><td>Parquet</td><td>Columns, binary</td><td>Analytical reads, widest tool support</td><td>Stored in footer</td><td>No</td><td>The default for data lakes</td></tr>
+        <tr><td>Arrow (Feather)</td><td>Columns, in-memory layout as is</td><td>Reading with no conversion</td><td>Stored in file</td><td>No</td><td>Exchange between processes, caches</td></tr>
+      </tbody>
+    </table></div>
+    <p>To touch on the two most often compared: <strong>Avro</strong> is row-oriented binary, strong at writing and reading one message quickly, and has well-defined rules for reading old and new data together when the schema changes. <strong>ORC</strong> is a column format that came out of the Hive camp around the same time and is technically similar to Parquet. The difference is mostly ecosystem; cloud services and Python tools support Parquet more widely.</p>
+    <p>The choice comes down to this: small files people open by hand are CSV, raw data you first land is JSON Lines, record-by-record streaming is Avro, analytical data you store and aggregate is Parquet (or ORC if you already run on Hive and ORC), and data handed over in memory is Arrow. Part 2 covers Arrow in detail.</p>
+
+    <h2>What to decide when it goes into the S3 log pipeline</h2>
+    <p>Back to where we started, a typical flow looks like this.</p>
+<pre><code>app → raw JSON Lines   s3://logs/raw/dt=2026-12-01/...
+    → Spark batch tidies it up hourly or daily
+    → Parquet          s3://logs/curated/dt=2026-12-01/part-00000.zstd.parquet
+    → queried with Athena, Spark SQL</code></pre>
+    <p>The Spark code is short. It splits by date folder, sorts by time within each folder and compresses with ZSTD.</p>
+<pre><code>(df.repartition("dt")
+   .sortWithinPartitions("ts")
+   .write.mode("overwrite")
+   .partitionBy("dt")
+   .option("compression", "zstd")
+   .parquet("s3://logs/curated/"))</code></pre>
+    <p>Short as it is, it contains five decisions.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Decision</th><th>Guideline</th></tr></thead>
+      <tbody>
+        <tr><td>Partition key</td><td>What folders like <code>dt=2026-12-01/</code> split on. Pick a condition nearly every query has (usually date). Splitting on a column with many values like user_id explodes folders and files</td></tr>
+        <tr><td>File size</td><td>Too small and opening costs more than reading. A rule of thumb is to aim for hundreds of MiB</td></tr>
+        <tr><td>Sorting</td><td>Sort within folders by columns you often filter on (time, service name) so min/max skipping works</td></tr>
+        <tr><td>Codec</td><td>Start with Snappy; switch to ZSTD for data kept long and scanned often</td></tr>
+        <tr><td>Schema rules</td><td>Adding columns at the end is safe. Renaming or retyping clashes with old files. Solving it properly takes the table formats of part 2</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>Common mistakes</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Symptom</th><th>Cause</th><th>Fix</th></tr></thead>
+      <tbody>
+        <tr><td>Hundreds of thousands of files; queries spend their time opening files</td><td>Streaming writes a small file every minute</td><td>Periodically rewrite into larger files (compaction); control file count before writing</td></tr>
+        <tr><td>You added a filter but bytes scanned didn't change</td><td>The filter column isn't sorted, so every row group's range is wide</td><td>Write data sorted by columns you often filter on</td></tr>
+        <tr><td>Still a big Athena bill despite Parquet</td><td><code>SELECT *</code> reads every column</td><td>List only the columns you need. Columnar wins only when you pick columns</td></tr>
+        <tr><td>Partition folders explode</td><td>Partitioning on a column with many values</td><td>Partition on few-valued columns like date; leave fine filtering to sorting and statistics</td></tr>
+        <tr><td>Queries start failing with type errors one day</td><td>The same column was written as int32, int64 or string in different files</td><td>Declare and pin the schema on the writing side</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>Self-check</h2>
+    <details class="qa"><summary>Q. Why is a query reading 2 of 100 columns so much faster on Parquet than on CSV?</summary><p>Parquet stores each column's values contiguously within a row group and records their positions in the footer, so only the two columns' chunks are read. In CSV every line mixes all columns, so all 100 have to be read and parsed.</p></details>
+    <details class="qa"><summary>Q. Why is the footer at the end of the file rather than the start?</summary><p>Because each block's offset and min/max are only known after the data is written. Data streams out and metadata is attached last; readers learn the footer length from the last 8 bytes and read the footer first.</p></details>
+    <details class="qa"><summary>Q. You filtered on WHERE status = 500 but bytes scanned didn't drop. Why?</summary><p>status values are shuffled, so every row group's min/max includes 500. There is no row group statistics can skip. Sorting or clustering by status helps.</p></details>
+    <details class="qa"><summary>Q. How do encoding and compression differ, and which comes first?</summary><p>Encoding changes the representation using properties of the values (dictionary, run-length, differences); compression shrinks the resulting bytes with a general algorithm (Snappy, ZSTD). Each page is encoded first, then compressed.</p></details>
+    <details class="qa"><summary>Q. Why is writing events from Kafka straight into Parquet one at a time a problem?</summary><p>Parquet writes rows in row-group batches and never modifies a written file. Writing one event at a time explodes the number of small files. Land events as Avro or JSON Lines, then batch them into Parquet.</p></details>
+
+    <h2>Summary</h2>
+    <div class="summary"><ul>
+      <li>CSV and JSON are row-oriented, so they read unneeded columns, have nothing to skip with, have no types and are big.</li>
+      <li>Parquet groups values by column within a row group, and encodes and compresses them per page.</li>
+      <li>Thanks to the offsets and min/max in the footer at the end of the file, it reads only the columns and row groups it needs.</li>
+      <li>Skipping only works when data is sorted by the filter column.</li>
+      <li>Problems a single file can't solve (small files, schema changes, concurrent writes) belong to the table formats of part 2. Part 2 also shows what Parquet becomes in memory (Arrow).</li>
+    </ul></div>
+
+    <h3>Glossary</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Term</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Row-oriented / column-oriented</td><td>Flattening a table row by row or column by column</td></tr>
+        <tr><td>Row group</td><td>A horizontal batch inside a file. The unit of parallelism and skipping</td></tr>
+        <tr><td>Column chunk / Page</td><td>One column's block within a row group / a slice of it, the unit of encoding and compression</td></tr>
+        <tr><td>Footer</td><td>Metadata at the end of the file. Schema, offsets, per-column statistics</td></tr>
+        <tr><td>Encoding / compression</td><td>Shortening values using their meaning / shrinking bytes without knowing their meaning</td></tr>
+        <tr><td>Projection</td><td>Reading only the columns you need</td></tr>
+        <tr><td>Predicate pushdown</td><td>Pushing the condition down to the reading layer and skipping row groups or pages by statistics</td></tr>
+        <tr><td>Partition pruning</td><td>Skipping folders (partitions) outside files by path alone. Pushdown happens inside files</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>References</h3>
+    <ul>
+      <li><a href="https://parquet.apache.org/docs/file-format/">Apache Parquet: File Format</a></li>
+      <li><a href="https://arrow.apache.org/docs/python/parquet.html">pyarrow: Reading and Writing the Apache Parquet Format</a></li>
+      <li><a href="https://research.google/pubs/dremel-interactive-analysis-of-web-scale-datasets-2/">Melnik et al., Dremel: Interactive Analysis of Web-Scale Datasets (2010)</a></li>
+      <li><a href="https://duckdb.org/docs/data/parquet/metadata">DuckDB: Querying Parquet Metadata</a></li>
+      <li><a href="https://docs.aws.amazon.com/athena/latest/ug/columnar-storage.html">AWS Athena: Columnar storage formats</a></li>
+    </ul>
+
+    <nav class="series-pager" aria-label="Previous and next part">
+      <a class="next" href="../data-format-arrow-iceberg/"><span>Part 2 →</span>Arrow and table formats</a>
+    </nav>
+  </main>
+  <footer class="site-footer">naelog · dev</footer>
+  <script src="../../../assets/edit.js"></script>
+</body>
+</html>

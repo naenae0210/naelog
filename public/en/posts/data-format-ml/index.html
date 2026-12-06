@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Why Parquet alone isn't enough for training data: from vectorized execution to Lance and WebDataset · naelog</title>
+  <meta name="description" content="Parquet and Arrow are built for analytics that scan many rows, and vectorized execution engines make the most of that. Model training, though, reads data shuffled, one sample at a time. That gap is where WebDataset, memory-mapped Arrow and Lance come from." />
+  <!-- 홈 목록에 쓰이는 정보 -->
+  <meta name="post:log" content="dev" />
+  <meta name="post:date" content="2026-12-06" />
+  <meta name="post:series" content="Data Formats" />
+  <meta name="post:part" content="3" />
+  <meta name="post:category" content="Data" />
+  <meta name="post:tags" content="Lance, WebDataset, Vectorized execution, Training data" />
+  <link rel="stylesheet" href="../../../assets/naedevlog.css" />
+  <link rel="alternate" hreflang="ko" href="../../../posts/data-format-ml/" />
+  <script src="../../../assets/site.js"></script>
+  <style>
+    /* 설명이 긴 표는 칸 안에서 줄바꿈한다 */
+    .table-wrap td:not(.num) { white-space: normal; min-width: 7em; }
+    .table-wrap th { white-space: nowrap; }
+    /* 셀프 체크: 답은 접어 둔다 */
+    details.qa { border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px; margin: 0 0 12px; }
+    details.qa summary { cursor: pointer; font-weight: 600; color: var(--text); }
+    details.qa[open] summary { margin-bottom: 10px; }
+    details.qa p { margin: 0; color: var(--sub); }
+  </style>
+</head>
+<body>
+  <header class="site-header"><div class="inner">
+    <a class="logo" href="../../">naelog</a>
+    <nav class="nav">
+      <a href="../../dev/" aria-current="page">dev</a>
+      <a href="../../book/">book</a>
+      <a href="../../scrap/">scrap</a>
+    </nav>
+  </div></header>
+
+  <main class="wrap">
+    <div class="category">Data Formats · Part 3</div>
+    <h1>Why Parquet alone isn't enough for training data: from vectorized execution to Lance and WebDataset</h1>
+    <p class="lead">Parquet and Arrow were designed for analytics that "scan many rows". Model training, though, pulls data out shuffled, one sample at a time. When the way you read changes, so does the format that fits.</p>
+    <div class="post-meta">
+      <span>2026.12.06</span><span class="dot"></span><span>15 min</span>
+      <span class="tag">Lance</span><span class="tag">WebDataset</span><span class="tag">Vectorized execution</span><span class="tag">Training data</span>
+    </div>
+
+    <nav class="series" aria-label="Data formats series">
+      <div class="series-label">Data format notes · 3 parts</div>
+      <a href="../data-format-parquet/"><span>Part 1</span>From CSV to Parquet<small>Why Parquet is faster than CSV</small></a>
+      <a href="../data-format-arrow-iceberg/"><span>Part 2</span>Arrow and table formats<small>Columns in memory, tables over files</small></a>
+      <a href="../data-format-ml/" aria-current="page"><span>Part 3 · reading now</span>Training data formats<small>Why Parquet alone isn't enough for training data</small></a>
+    </nav>
+
+    <p><strong>Parts 1 and 2 recap:</strong> Parquet stores data grouped and compressed by column and reads only the columns and row groups it needs. Arrow is the standard unpacked shape of that data in memory, and Iceberg and Delta Lake bind many files into one table.</p>
+    <p>All of that was about <strong>analytics</strong>. This part first covers the last reason column formats are fast in analytics, <strong>vectorized execution</strong>, then looks at what goes wrong when you use the same data for <strong>model training</strong>.</p>
+
+    <h2>Same data, three ways of reading</h2>
+    <p>Picture a dataset of 10 million images with captions and embedding vectors. It gets used in roughly three ways.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Task</th><th>How it reads</th><th>Example</th></tr></thead>
+      <tbody>
+        <tr><td>Analytics</td><td><strong>Scans</strong> a few columns from start to end</td><td>"Average caption length", "images per source"</td></tr>
+        <tr><td>Model training</td><td>Every column, <strong>one sample at a time in shuffled order</strong>, repeated many times (epochs)</td><td>Feeding 10 million images to the GPU in a random order every epoch</td></tr>
+        <tr><td>Vector search</td><td>Reads <strong>only the few closest</strong> to a query</td><td>"10 photos similar to this image"</td></tr>
+      </tbody>
+    </table></div>
+    <p>Parquet is optimized for the first row. The second and third are close to the opposite. Let's go one by one.</p>
+
+    <h2>The last reason scanning is fast: vectorized execution</h2>
+    <p>In part 1, column formats were fast because they "read only the needed columns" and "compress well". There's one more reason: how data is <strong>computed on</strong> after it's read.</p>
+    <p>Traditional databases build a query as a chain of operators like "filter → aggregate" and pass <strong>one row at a time</strong> through the chain. This approach, formalized in the 1990s, is called the Volcano model. It's easy to understand and can assemble any query, but every row repeats function calls and type checks. With 100 million rows, that overhead happens 100 million times.</p>
+    <p><strong>Vectorized execution</strong> passes <strong>batches of thousands of column values</strong> between operators instead of single rows. It came from the MonetDB/X100 research in 2005, and today most analytical engines work this way: DuckDB (2,048 at a time), ClickHouse, Velox (Meta), DataFusion (Arrow project), Polars, Databricks Photon.</p>
+<pre><code># one row at a time (Volcano)              # vectorized
+for row in rows:                           for batch in batches:              # 2,048 at a time
+    if row.status == 500:                      mask = batch.status == 500     # compare all at once
+        total += row.latency                   total += batch.latency[mask].sum()</code></pre>
+    <p>The results match, but the cost structure differs. In the vectorized version, function calls and branches drop to once per batch, and the inner loop becomes a simple pass over an array of same-typed values sitting contiguously. CPUs are best at exactly this: data streams into cache, and SIMD can process several values with one instruction.</p>
+    <p>Here the whole series lines up. Data is grouped by column on disk (Parquet), unpacked by column in memory (Arrow), and computed on in column batches (vectorized execution). <strong>The same "column block" shape from start to end</strong> means there's no cost of converting to rows in between. pandas being far faster than a Python loop follows the same principle.</p>
+    <div class="callout info"><span class="label">What this design assumes</span><p>Vectorized execution shines on the premise of "processing many rows together". Picking out a single row gains almost nothing; only the cost of building the batch remains. Training breaks this premise.</p></div>
+
+    <h2>Training reads shuffled, one at a time</h2>
+    <p>In training, data has to be read <strong>in a different shuffled order every epoch</strong>. Seen in the same order, the model can fit the order itself, or learning can lurch toward whatever similar samples cluster together. That's what PyTorch's <code>DataLoader(shuffle=True)</code> does: shuffle the indices each epoch and fetch <code>dataset[i]</code> one by one in that order.</p>
+    <p>What happens when you fetch "row 37,512" from Parquet?</p>
+    <figure class="figure">
+      <svg viewBox="0 0 700 178" role="img" aria-label="Analytics reads pages from start to end; training reads and decodes a whole page for one row" font-family="Pretendard Variable, Pretendard, sans-serif">
+        <!-- 강조 #3182f6 / 보조 #90c2ff / 회색 #b0b8c1 / 박스 fill #fff stroke #e5e8eb / 글씨 #191f28 #4e5968 #8b95a1 -->
+        <text x="20" y="22" fill="#191f28" font-size="13" font-weight="700">Analytics: a column's pages from start to end</text>
+        <g fill="#90c2ff">
+          <rect x="20" y="32" width="62" height="30" rx="4"/><rect x="86" y="32" width="62" height="30" rx="4"/><rect x="152" y="32" width="62" height="30" rx="4"/><rect x="218" y="32" width="62" height="30" rx="4"/><rect x="284" y="32" width="62" height="30" rx="4"/>
+          <rect x="350" y="32" width="62" height="30" rx="4"/><rect x="416" y="32" width="62" height="30" rx="4"/><rect x="482" y="32" width="62" height="30" rx="4"/><rect x="548" y="32" width="62" height="30" rx="4"/><rect x="614" y="32" width="62" height="30" rx="4"/>
+        </g>
+        <text x="20" y="84" fill="#4e5968" font-size="12">Everything read is used. Nothing wasted</text>
+
+        <text x="20" y="114" fill="#191f28" font-size="13" font-weight="700">Training: two random rows</text>
+        <g fill="#fff" stroke="#e5e8eb">
+          <rect x="20" y="124" width="62" height="30" rx="4"/><rect x="86" y="124" width="62" height="30" rx="4"/><rect x="152" y="124" width="62" height="30" rx="4"/><rect x="284" y="124" width="62" height="30" rx="4"/>
+          <rect x="350" y="124" width="62" height="30" rx="4"/><rect x="416" y="124" width="62" height="30" rx="4"/><rect x="548" y="124" width="62" height="30" rx="4"/><rect x="614" y="124" width="62" height="30" rx="4"/>
+        </g>
+        <rect x="218" y="124" width="62" height="30" rx="4" fill="#3182f6"/>
+        <rect x="482" y="124" width="62" height="30" rx="4" fill="#3182f6"/>
+        <rect x="246" y="124" width="4" height="30" fill="#fff"/>
+        <rect x="506" y="124" width="4" height="30" fill="#fff"/>
+        <text x="20" y="174" fill="#4e5968" font-size="12">To get the white line (one row), the whole blue page is read, decompressed and decoded.</text>
+      </svg>
+      <figcaption>Parquet's smallest unit of reading is a page, not a row. Reading randomly one at a time throws most of it away.</figcaption>
+    </figure>
+    <p>Find the row group in the footer, then for each needed column read the whole page holding that row (usually around 1MiB), decompress and decode it, use one row and throw the rest away. With five columns, that happens five times. Dictionary-encoded columns also need their dictionary page. Reading far more than you use like this is called <strong>read amplification</strong>. On S3, each page adds a network round trip too.</p>
+    <p>It gets worse when <strong>large binaries</strong> like images or audio go into a column. With images of hundreds of KiB, a page holds only a few, and a single row group grows to several GiB and eats memory. Parquet is shaped for columns of many small values, so it fits this kind of data poorly.</p>
+    <p>The result shows up on the GPU. It sits idle waiting for the next batch, and an expensive device's utilization gets pinned to data loading speed. So training data got different solutions.</p>
+
+    <h2>Three solutions</h2>
+    <h3>Give up random access and stream: WebDataset</h3>
+    <p>The simplest idea is not to do random access at all. <strong>WebDataset</strong> packs samples into many plain tar files (shards). Inside a tar, files with the same name form one sample.</p>
+<pre><code>shard-000000.tar
+  00000000.jpg   00000000.txt   00000000.npy     ← one sample
+  00000001.jpg   00000001.txt   00000001.npy
+  ...
+shard-000001.tar
+  ...</code></pre>
+    <p>During training, you <strong>shuffle the shard order</strong>, stream each shard from start to end, collect samples in an in-memory buffer (say 1,000) and <strong>shuffle once more inside it</strong>. It isn't a perfectly random order, but it's usually enough for training, and every read is a large sequential read, so it streams straight from S3 or HTTP. It's been widely used in large-scale image-text training, and TensorFlow's TFRecord and MosaicML's MDS (StreamingDataset) belong to the same family.</p>
+    <p>In exchange, you can't fetch "just sample 37,512", can't read a single column, and changing one sample means rewriting its shard. Think of it as an output made only for training.</p>
+
+    <h3>Pick directly via memory map: Arrow files</h3>
+    <p>An uncompressed Arrow IPC file from part 2 sits on disk in its exact in-memory layout. Opened via memory map, the position of row i is a calculation away, so random access becomes nearly the same as array indexing. Hugging Face's <code>datasets</code> library caches data on disk this way and opens it via memory map. That's why even a dataset bigger than memory can be picked from with <code>dataset[37512]</code>.</p>
+    <p>The price is size. Without compression it uses much more disk than Parquet, and it works best on local disk. A common pattern is to receive data as Parquet and unpack it into Arrow on the training machine's local disk.</p>
+
+    <h3>A column format with fast random access: Lance</h3>
+    <p><strong>Lance</strong> was built by the LanceDB team around 2022, aiming for a format that is "columnar like Parquet, yet fast at random access". The key differences:</p>
+    <ul>
+      <li><strong>No row groups.</strong> Encodings and layout are designed so that fetching one row doesn't unpack a big page; a few small reads reach the row.</li>
+      <li><strong>Large binaries are handled separately.</strong> Big values like images don't get in the way of reading small columns.</li>
+      <li><strong>Vector indexes are built in.</strong> You can build an approximate nearest neighbor index such as IVF-PQ on an embedding column and find "the k closest" without a separate vector database.</li>
+      <li><strong>It has versions.</strong> Like the table formats in part 2, every write creates a new version and past versions can be read.</li>
+      <li><strong>It moves straight to and from Arrow.</strong> Reads return Arrow tables that pass on to DuckDB, pandas and Polars.</li>
+    </ul>
+    <p>The Lance team publishes benchmarks claiming random access tens to hundreds of times faster than Parquet. These aren't numbers I measured, and they vary a lot with data shape, so it's best to check on your own data as in the hands-on below. The ecosystem is much smaller than Parquet's and the format is still changing fast, so many teams still keep their long-term source data in Parquet.</p>
+
+    <h2>Compare them yourself</h2>
+    <p>Python 3.9 or later. Numbers vary by machine, so none are written here. Run it and look at the order-of-magnitude differences.</p>
+<pre><code>pip install pyarrow numpy pylance webdataset</code></pre>
+    <p>First, the effect of vectorization: the same sum with a Python loop and an Arrow compute function.</p>
+<pre><code>import time
+import numpy as np
+import pyarrow as pa
+import pyarrow.compute as pc
+
+vals = pa.array(np.random.default_rng(0).integers(0, 1000, 5_000_000))
+py = vals.to_pylist()
+
+t = time.perf_counter(); s = 0
+for v in py:
+    s += v
+print("row at a time", round(time.perf_counter() - t, 3), "s")
+
+t = time.perf_counter(); pc.sum(vals)
+print("vectorized   ", round(time.perf_counter() - t, 3), "s")</code></pre>
+    <p>Next, random access. Save 100,000 samples with embeddings as Parquet and as Lance, and time fetching 256 random ones.</p>
+<pre><code>import lance
+import pyarrow.dataset as pads
+import pyarrow.parquet as pq
+
+rng = np.random.default_rng(0)
+n, dim = 100_000, 128
+emb = rng.standard_normal((n, dim), dtype=np.float32)
+
+table = pa.table({
+    "id":      pa.array(np.arange(n)),
+    "caption": pa.array([f"sample {i}" for i in range(n)]),
+    "vector":  pa.FixedSizeListArray.from_arrays(pa.array(emb.ravel()), dim),
+})
+pq.write_table(table, "samples.parquet", row_group_size=20_000)
+lance.write_dataset(table, "samples.lance", mode="overwrite")
+
+idx = rng.choice(n, 256, replace=False).tolist()
+for name, ds in [("parquet", pads.dataset("samples.parquet")), ("lance", lance.dataset("samples.lance"))]:
+    t = time.perf_counter(); ds.take(idx)
+    print(name, round(time.perf_counter() - t, 4), "s")</code></pre>
+    <p>Then vector search and versions in Lance.</p>
+<pre><code>ds = lance.dataset("samples.lance")
+hits = ds.to_table(nearest={"column": "vector", "q": emb[42], "k": 5})
+print(hits.column("id"))                    # the first is 42 (itself)
+
+ds.create_index("vector", index_type="IVF_PQ", num_partitions=64, num_sub_vectors=16)   # approximate search index
+
+lance.write_dataset(table.slice(0, 10), "samples.lance", mode="append")
+ds = lance.dataset("samples.lance")
+print(ds.version, ds.count_rows())                                 # new version, 100,010 rows
+print(lance.dataset("samples.lance", version=1).count_rows())      # first version, 100,000 rows</code></pre>
+    <p>Finally, write the same data as WebDataset shards and stream it shuffled.</p>
+<pre><code>import webdataset as wds
+
+with wds.ShardWriter("shard-%06d.tar", maxcount=10_000) as sink:   # 10,000 samples per shard, 10 shards
+    for i in range(n):
+        sink.write({"__key__": f"{i:08d}", "txt": f"sample {i}", "npy": emb[i]})
+
+stream = (wds.WebDataset("shard-{000000..000009}.tar", shardshuffle=True)   # shuffle shard order
+          .shuffle(1000)                                                    # shuffle again in a buffer
+          .decode())
+for k, sample in enumerate(stream):
+    print(sample["__key__"], sample["txt"], sample["npy"].shape)
+    if k == 4:
+        break</code></pre>
+    <p class="caption">Argument names in <code>pylance</code> and <code>webdataset</code> shift a little between versions. If something errors, check the docs for your installed version.</p>
+
+    <h2>Which to choose</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Format</th><th>Random access</th><th>Reading single columns</th><th>Large binaries</th><th>Vector search</th><th>Fits</th></tr></thead>
+      <tbody>
+        <tr><td>Parquet</td><td>Slow (per page)</td><td>Strong</td><td>Weak</td><td>None</td><td>Analytics, long-term source data</td></tr>
+        <tr><td>WebDataset, TFRecord, MDS</td><td>None (sequential + buffer shuffle)</td><td>None</td><td>Strong</td><td>None</td><td>Streaming large-scale image and audio training</td></tr>
+        <tr><td>Arrow files (HF datasets)</td><td>Fast (memory map)</td><td>Possible</td><td>Fair</td><td>None</td><td>Text and tabular training on local disk</td></tr>
+        <tr><td>Lance</td><td>Fast</td><td>Strong</td><td>Strong</td><td>Built in</td><td>Multimodal data with embeddings, exploring and training together</td></tr>
+      </tbody>
+    </table></div>
+    <p>In practice, rather than picking one, teams often use <strong>a different format per stage</strong>.</p>
+<pre><code>raw source     Parquet (Iceberg/Delta table)   ← cleaning, filtering, stats in SQL here
+  → training     WebDataset shards or Lance      ← converted once, right before training
+  → embeddings   Lance or a vector database      ← finding similar samples, deduplication</code></pre>
+    <p>Things to decide: shards that are too small pay file-open costs, and shards that are too large hurt how well data mixes and how finely you can resume, so start around hundreds of MiB (a rule of thumb). A bigger shuffle buffer is closer to random but uses memory. And record <strong>which version of the data you trained on</strong> so results are reproducible; storing the Iceberg snapshot ID or Lance version number alongside the training config does it.</p>
+
+    <h2>Common mistakes</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Symptom</th><th>Cause</th><th>Fix</th></tr></thead>
+      <tbody>
+        <tr><td>GPU utilization stuck around 30%</td><td>Reading Parquet one sample at a time with <code>dataset[i]</code> makes data loading the bottleneck</td><td>Convert to a training format, or read per row group and shuffle in a buffer. Raise DataLoader workers and prefetch</td></tr>
+        <tr><td>Training loss jumps in steps within an epoch</td><td>Each shard holds one kind of data and the shuffle buffer is small</td><td>Shuffle once when building shards; enlarge the buffer</td></tr>
+        <tr><td>Out of memory after putting images in a Parquet column</td><td>A single row group is several GiB</td><td>Use smaller row groups, or keep images in WebDataset or Lance</td></tr>
+        <tr><td>Retraining with the same config gives different results</td><td>The data changed between runs, with no record of which data was used</td><td>Store the data version (snapshot ID, Lance version) with the training config</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>Self-check</h2>
+    <details class="qa"><summary>Q. Why is vectorized execution faster than processing one row at a time?</summary><p>Overhead like function calls and branches is paid once per batch of thousands instead of once per row, and the inner loop becomes a simple pass over contiguous same-typed values, which lets the CPU use its cache and SIMD.</p></details>
+    <details class="qa"><summary>Q. Why is reading one random row from Parquet expensive?</summary><p>The smallest unit of reading is a page, so for one row you read, decompress and decode an entire page for each needed column. Most of what's read is thrown away, which is read amplification.</p></details>
+    <details class="qa"><summary>Q. How does WebDataset shuffle data without random access?</summary><p>It shuffles the shard order, reads each shard sequentially and shuffles again inside an in-memory buffer. It isn't perfectly random, but it's enough for most training, and every read is sequential and fast.</p></details>
+    <details class="qa"><summary>Q. Why keep source data in Parquet too, rather than only in Lance?</summary><p>Nearly every analytical engine and cloud service reads Parquet and the format is stable, which suits long-term storage and analytics. Lance is strong at random access and vector search, but its ecosystem is small and it's still changing fast.</p></details>
+
+    <h2>Summary</h2>
+    <div class="summary"><ul>
+      <li>Column formats keep the same "column batch" shape from storage (Parquet) through memory (Arrow) to computation (vectorized execution), so they're fast for analytics that scan many rows.</li>
+      <li>Training reads data shuffled, one at a time. Parquet reads per page, so this kind of reading suffers heavy read amplification, and it's weak with large binaries.</li>
+      <li>The solutions go three ways: stream sequentially and shuffle in a buffer (WebDataset), pick directly via memory map (Arrow files), or use a column format with random access and vector search (Lance).</li>
+      <li>Usually source data stays in a Parquet table, gets converted to a training format right before training, and the data version used for training is recorded.</li>
+    </ul></div>
+
+    <h3>References</h3>
+    <ul>
+      <li><a href="https://www.cidrdb.org/cidr2005/papers/P19.pdf">Boncz et al., MonetDB/X100: Hyper-Pipelining Query Execution (CIDR 2005)</a></li>
+      <li><a href="https://duckdb.org/why_duckdb">DuckDB: Why DuckDB</a></li>
+      <li><a href="https://github.com/webdataset/webdataset">WebDataset</a></li>
+      <li><a href="https://huggingface.co/docs/datasets/about_arrow">Hugging Face Datasets: why Arrow</a></li>
+      <li><a href="https://lancedb.github.io/lance/">Lance documentation</a></li>
+      <li><a href="https://docs.pytorch.org/docs/stable/data.html">PyTorch: torch.utils.data</a></li>
+    </ul>
+
+    <nav class="series-pager" aria-label="Previous and next part">
+      <a href="../data-format-arrow-iceberg/"><span>← Part 2</span>Arrow and table formats</a>
+    </nav>
+  </main>
+  <footer class="site-footer">naelog · dev</footer>
+  <script src="../../../assets/edit.js"></script>
+</body>
+</html>

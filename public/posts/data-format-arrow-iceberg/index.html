@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Arrow와 Iceberg: 메모리 위의 열 포맷과 파일 위의 테이블 · naelog</title>
+  <meta name="description" content="Parquet 아래에는 데이터를 메모리에 펼쳐 계산하는 Arrow가, 위에는 파일 수천 개를 하나의 테이블로 묶는 Iceberg와 Delta Lake가 있습니다. 두 층이 각각 어떤 문제를 푸는지 실습과 함께 봅니다." />
+  <!-- 홈 목록에 쓰이는 정보 -->
+  <meta name="post:log" content="dev" />
+  <meta name="post:date" content="2026-12-06" />
+  <meta name="post:series" content="데이터 포맷" />
+  <meta name="post:part" content="2" />
+  <meta name="post:category" content="Data" />
+  <meta name="post:tags" content="Arrow, Iceberg, Delta Lake, 테이블 포맷" />
+  <link rel="stylesheet" href="../../assets/naedevlog.css" />
+  <link rel="alternate" hreflang="en" href="../../en/posts/data-format-arrow-iceberg/" />
+  <script src="../../assets/site.js"></script>
+  <style>
+    /* 설명이 긴 표는 칸 안에서 줄바꿈한다 */
+    .table-wrap td:not(.num) { white-space: normal; min-width: 7em; }
+    .table-wrap th { white-space: nowrap; }
+    /* 셀프 체크: 답은 접어 둔다 */
+    details.qa { border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px; margin: 0 0 12px; }
+    details.qa summary { cursor: pointer; font-weight: 600; color: var(--text); }
+    details.qa[open] summary { margin-bottom: 10px; }
+    details.qa p { margin: 0; color: var(--sub); }
+  </style>
+</head>
+<body>
+  <header class="site-header"><div class="inner">
+    <a class="logo" href="../../">naelog</a>
+    <nav class="nav">
+      <a href="../../dev/" aria-current="page">dev</a>
+      <a href="../../book/">book</a>
+      <a href="../../scrap/">scrap</a>
+    </nav>
+  </div></header>
+
+  <main class="wrap">
+    <div class="category">데이터 포맷 · 2편</div>
+    <h1>Arrow와 Iceberg: 메모리 위의 열 포맷과 파일 위의 테이블</h1>
+    <p class="lead">Parquet은 디스크 위 파일 하나의 규칙입니다. 그 아래에는 데이터를 메모리에 펼쳐 계산하는 Arrow가 있고, 그 위에는 파일 수천 개를 하나의 테이블로 묶는 Iceberg와 Delta Lake가 있습니다.</p>
+    <div class="post-meta">
+      <span>2026.12.06</span><span class="dot"></span><span>18분</span>
+      <span class="tag">Arrow</span><span class="tag">Iceberg</span><span class="tag">Delta Lake</span><span class="tag">테이블 포맷</span>
+    </div>
+
+    <nav class="series" aria-label="데이터 포맷 시리즈">
+      <div class="series-label">데이터 포맷 학습 노트 · 3편</div>
+      <a href="../data-format-parquet/"><span>1편</span>CSV에서 Parquet까지<small>Parquet은 왜 CSV보다 빠를까</small></a>
+      <a href="../data-format-arrow-iceberg/" aria-current="page"><span>2편 · 지금 읽는 중</span>Arrow와 테이블 포맷<small>메모리 위의 열, 파일 위의 테이블</small></a>
+      <a href="../data-format-ml/"><span>3편</span>학습 데이터 포맷<small>학습 데이터는 왜 Parquet만으로 부족할까</small></a>
+    </nav>
+
+    <p><strong>1편:</strong> Parquet은 row group 안에서 열별로 모아 적고, 파일 끝 footer의 통계로 필요한 열과 row group만 읽습니다.</p>
+    <p>1편은 질문 두 개를 남겼습니다. <strong>Parquet을 읽으면 메모리에서는 무엇이 되나?</strong> 그리고 <strong>S3 폴더에 쌓인 Parquet 파일 수천 개는 누가 하나의 테이블로 관리하나?</strong> 이번 편은 Parquet의 아래와 위, 두 층으로 이 질문에 답합니다.</p>
+    <figure class="figure">
+      <svg viewBox="0 0 700 236" role="img" aria-label="데이터 시스템의 층: 쿼리 엔진, 테이블 포맷, 파일 포맷, 스토리지, 그리고 엔진 옆의 메모리 포맷 Arrow" font-family="Pretendard Variable, Pretendard, sans-serif">
+        <!-- 강조 #3182f6 / 보조 #90c2ff / 회색 #b0b8c1 / 박스 fill #fff stroke #e5e8eb / 글씨 #191f28 #4e5968 #8b95a1 -->
+        <rect x="40" y="10" width="360" height="44" rx="8" fill="#fff" stroke="#e5e8eb"/>
+        <text x="56" y="37" fill="#191f28" font-size="14" font-weight="700">쿼리 엔진</text>
+        <text x="384" y="37" fill="#8b95a1" font-size="12" text-anchor="end">Spark, Trino, Athena, DuckDB</text>
+        <rect x="40" y="64" width="360" height="44" rx="8" fill="#90c2ff"/>
+        <text x="56" y="91" fill="#191f28" font-size="14" font-weight="700">테이블 포맷</text>
+        <text x="384" y="91" fill="#191f28" font-size="12" text-anchor="end">Iceberg, Delta Lake, Hudi</text>
+        <rect x="40" y="118" width="360" height="44" rx="8" fill="#fff" stroke="#e5e8eb"/>
+        <text x="56" y="145" fill="#191f28" font-size="14" font-weight="700">파일 포맷</text>
+        <text x="384" y="145" fill="#8b95a1" font-size="12" text-anchor="end">Parquet, ORC, Avro (1편)</text>
+        <rect x="40" y="172" width="360" height="44" rx="8" fill="#f2f4f6" stroke="#d1d6db"/>
+        <text x="56" y="199" fill="#191f28" font-size="14" font-weight="700">스토리지</text>
+        <text x="384" y="199" fill="#8b95a1" font-size="12" text-anchor="end">S3, HDFS, 로컬 디스크</text>
+
+        <rect x="460" y="10" width="200" height="44" rx="8" fill="#90c2ff"/>
+        <text x="476" y="37" fill="#191f28" font-size="14" font-weight="700">메모리 포맷</text>
+        <text x="646" y="37" fill="#191f28" font-size="12" text-anchor="end">Arrow</text>
+        <path d="M400 32 H460" stroke="#b0b8c1" stroke-width="1.5" fill="none"/>
+        <g font-size="12" fill="#4e5968">
+          <text x="460" y="84">엔진이 계산할 때 데이터를</text>
+          <text x="460" y="100">메모리에 펼쳐 두는 모양</text>
+          <text x="460" y="140">테이블 포맷은 파일 포맷 위에서</text>
+          <text x="460" y="156">"어떤 파일들이 지금의 테이블인가"</text>
+          <text x="460" y="172">를 기록하는 메타데이터 층</text>
+        </g>
+      </svg>
+      <figcaption>Parquet은 가운데 한 층입니다. 이번 편은 옆의 메모리 포맷과 위의 테이블 포맷을 다룹니다.</figcaption>
+    </figure>
+
+    <div class="callout info"><span class="label">쉽게 말하면 · 규격 컨테이너와 소장 장부</span>
+      <ul>
+        <li><strong>Arrow는 규격 컨테이너</strong>입니다. 배, 기차, 트럭이 같은 크기 컨테이너를 쓰면 짐을 옮겨 담지 않고 컨테이너째 넘깁니다. 프로그램들이 메모리 속 표를 같은 모양으로 들고 있으면, 데이터를 바꿔 담지 않고 그대로 넘깁니다.</li>
+        <li><strong>테이블 포맷은 도서관의 소장 장부</strong>입니다. 서가(S3 폴더)에 책이 몇 권 꽂혀 있든 장부에 "현재 소장"으로 적힌 책만 소장 도서이고, 장부의 옛 페이지를 넘기면 과거의 소장 목록도 볼 수 있습니다.</li>
+      </ul>
+      <p>비유가 틀리는 곳도 있습니다. 컨테이너는 실제로 옮겨지지만, 같은 프로그램 안에서 Arrow 데이터를 넘길 때는 <strong>아무것도 옮기지 않고 위치만 알려 줍니다</strong>. 그리고 도서관은 버린 책이 서가에서 사라지지만, 테이블 포맷은 <strong>장부에서만 빼고 파일은 그대로 둡니다</strong>. 지우는 작업을 따로 돌려야 저장 공간이 줄어듭니다.</p>
+    </div>
+
+    <h2>Arrow: 도구마다 다르던 메모리 모양을 하나로</h2>
+    <p>분석 파이프라인 하나에도 여러 도구가 끼어 있습니다. Spark에서 집계한 결과를 pandas로 받고, DuckDB로 다시 거르고, 머신러닝 라이브러리에 넣습니다. 그런데 Arrow 이전에는 도구마다 메모리 속 표의 모양이 달랐습니다. Spark는 자바 객체로, pandas는 NumPy 배열과 파이썬 객체로 들고 있었습니다. 도구 사이로 데이터를 넘기려면 한쪽 모양을 바이트로 바꾸고(직렬화) 다른 쪽에서 다시 객체로 만들어야(역직렬화) 했고, 큰 데이터에서는 계산보다 이 변환이 더 오래 걸리기도 했습니다. 예전 PySpark의 <code>toPandas()</code>가 느리기로 유명했던 이유입니다.</p>
+    <p>Arrow는 2016년에 pandas, Spark, Impala 등 여러 프로젝트의 개발자들이 모여 시작했습니다. 메모리 속 표의 <strong>바이트 배치를 언어와 상관없이 하나로 정해 두자</strong>는 것입니다. 모두가 그 모양으로 데이터를 들고 있으면 변환이 필요 없습니다.</p>
+
+    <h3>배열 하나는 버퍼 몇 개입니다</h3>
+    <p>Arrow 배열은 <strong>버퍼</strong>(연속된 바이트 덩어리) 몇 개로 이루어집니다. 문자열 배열 <code>["KR", null, "USA"]</code>로 보겠습니다.</p>
+    <figure class="figure">
+      <svg viewBox="0 0 700 214" role="img" aria-label="Arrow 문자열 배열의 세 버퍼: validity 비트맵, offsets, data" font-family="Pretendard Variable, Pretendard, sans-serif">
+        <!-- 강조 #3182f6 / 보조 #90c2ff / 회색 #b0b8c1 / 박스 fill #fff stroke #e5e8eb / 글씨 #191f28 #4e5968 #8b95a1 -->
+        <text x="20" y="22" fill="#191f28" font-size="13" font-weight="700">논리 값</text>
+        <g font-size="13" text-anchor="middle">
+          <rect x="20" y="32" width="70" height="32" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="55" y="53" fill="#191f28">"KR"</text>
+          <rect x="20" y="68" width="70" height="32" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="55" y="89" fill="#8b95a1">null</text>
+          <rect x="20" y="104" width="70" height="32" rx="5" fill="#fff" stroke="#e5e8eb"/><text x="55" y="125" fill="#191f28">"USA"</text>
+        </g>
+
+        <g font-size="12" fill="#4e5968">
+          <text x="140" y="44" font-weight="700" fill="#191f28">validity</text>
+          <text x="140" y="104" font-weight="700" fill="#191f28">offsets</text>
+          <text x="140" y="164" font-weight="700" fill="#191f28">data</text>
+        </g>
+        <g font-size="13" text-anchor="middle">
+          <rect x="220" y="26" width="40" height="30" rx="4" fill="#fff" stroke="#e5e8eb"/><text x="240" y="46" fill="#4e5968">1</text>
+          <rect x="264" y="26" width="40" height="30" rx="4" fill="#fff" stroke="#e5e8eb"/><text x="284" y="46" fill="#4e5968">0</text>
+          <rect x="308" y="26" width="40" height="30" rx="4" fill="#fff" stroke="#e5e8eb"/><text x="328" y="46" fill="#4e5968">1</text>
+
+          <rect x="220" y="86" width="40" height="30" rx="4" fill="#3182f6"/><text x="240" y="106" fill="#fff">0</text>
+          <rect x="264" y="86" width="40" height="30" rx="4" fill="#3182f6"/><text x="284" y="106" fill="#fff">2</text>
+          <rect x="308" y="86" width="40" height="30" rx="4" fill="#3182f6"/><text x="328" y="106" fill="#fff">2</text>
+          <rect x="352" y="86" width="40" height="30" rx="4" fill="#3182f6"/><text x="372" y="106" fill="#fff">5</text>
+
+          <rect x="220" y="146" width="40" height="30" rx="4" fill="#fff" stroke="#e5e8eb"/><text x="240" y="166" fill="#4e5968">K</text>
+          <rect x="264" y="146" width="40" height="30" rx="4" fill="#fff" stroke="#e5e8eb"/><text x="284" y="166" fill="#4e5968">R</text>
+          <rect x="308" y="146" width="40" height="30" rx="4" fill="#fff" stroke="#e5e8eb"/><text x="328" y="166" fill="#4e5968">U</text>
+          <rect x="352" y="146" width="40" height="30" rx="4" fill="#fff" stroke="#e5e8eb"/><text x="372" y="166" fill="#4e5968">S</text>
+          <rect x="396" y="146" width="40" height="30" rx="4" fill="#fff" stroke="#e5e8eb"/><text x="416" y="166" fill="#4e5968">A</text>
+        </g>
+        <g font-size="12" fill="#8b95a1">
+          <text x="140" y="60">값마다 1비트</text>
+          <text x="140" y="120">n+1개 정수</text>
+          <text x="140" y="180">바이트를 이어 붙임</text>
+        </g>
+        <g font-size="12" fill="#4e5968">
+          <text x="456" y="46">1 = 값 있음, 0 = null</text>
+          <text x="456" y="98">i번째 값 = data[offsets[i] :</text>
+          <text x="456" y="114">offsets[i+1]]</text>
+          <text x="456" y="166">"USA" = data[2:5]</text>
+          <text x="456" y="200" fill="#8b95a1">null 자리는 길이 0 (2 → 2)</text>
+        </g>
+      </svg>
+      <figcaption>세 번째 값을 꺼내는 데 앞의 값들을 훑을 필요가 없습니다. offsets 두 칸만 보면 위치가 나옵니다.</figcaption>
+    </figure>
+    <p><strong>validity</strong>는 값마다 1비트로 null 여부를 적습니다. 숫자 열의 null을 NaN으로 표시하던 예전 pandas와 달리 모든 타입이 같은 방식으로 null을 표현합니다. <strong>offsets</strong>는 문자열처럼 길이가 제각각인 값의 시작과 끝 위치이고, <strong>data</strong>는 실제 바이트를 빈틈없이 이어 붙인 것입니다. int64처럼 길이가 고정된 타입은 offsets 없이 값 버퍼 하나면 되고, i번째 값은 <code>i × 8</code>바이트 위치에 있습니다.</p>
+    <p>이 배열들을 묶는 단위도 정해져 있습니다. 길이가 같은 열 배열들과 스키마를 묶은 것이 <strong>RecordBatch</strong>, RecordBatch 여러 개를 이어 하나의 표로 보는 것이 <strong>Table</strong>입니다.</p>
+
+    <h3>그대로 넘기기: zero-copy</h3>
+    <p>같은 타입 값이 연속으로 놓여 있으니 CPU 캐시와 벡터 연산을 쓰기 좋고, i번째 값의 위치를 계산으로 바로 압니다. 하지만 Arrow의 진짜 힘은 <strong>이 바이트 배치 그대로를 파일에 쓰고, 네트워크로 보내고, 다른 라이브러리와 공유한다</strong>는 데 있습니다. 받는 쪽은 해석할 필요 없이 버퍼의 위치만 받아 바로 씁니다. 이것을 <strong>zero-copy</strong>라고 부릅니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>넘기는 곳</th><th>방법</th><th>어떻게</th></tr></thead>
+      <tbody>
+        <tr><td>같은 프로세스의 다른 라이브러리</td><td>C Data Interface</td><td>버퍼 주소만 담은 작은 구조체를 넘김. pyarrow, DuckDB, Polars 사이에서 쓰임</td></tr>
+        <tr><td>파일</td><td>Arrow IPC 파일 (Feather v2)</td><td>메모리 배치 그대로 파일에 씀. 압축 없이 쓴 파일은 메모리 맵(파일을 메모리처럼 바로 여는 OS 기능)으로 열면 읽기 변환이 없음</td></tr>
+        <tr><td>네트워크</td><td>Arrow Flight</td><td>gRPC 위에서 RecordBatch를 통째로 주고받음. 행을 JSON으로 바꾸는 과정이 없음</td></tr>
+      </tbody>
+    </table></div>
+    <p>네트워크로 보낼 때는 바이트를 실제로 보내야 하므로 엄밀히는 zero-copy가 아니라 "변환 없는 복사"입니다. Parquet과의 관계도 여기서 정리됩니다. <strong>Parquet은 디스크에 작게 두려고 인코딩하고 압축한 모양</strong>, <strong>Arrow는 메모리에서 바로 계산하려고 풀어 둔 모양</strong>이고, pyarrow가 Parquet을 읽는다는 것은 Parquet을 풀어서 Arrow로 만든다는 뜻입니다.</p>
+
+    <h2>테이블 포맷: 폴더가 아니라 장부가 테이블입니다</h2>
+    <p>1편의 파이프라인에서 테이블은 사실 <strong>폴더</strong>였습니다. <code>s3://logs/curated/</code> 아래 파일이 곧 테이블의 데이터이고, 카탈로그(Hive Metastore나 AWS Glue)는 "이 테이블은 이 폴더, 파티션은 이 하위 폴더들"만 기억합니다. 이 방식을 Hive 스타일 테이블이라고 부르는데, 데이터와 쓰는 사람이 늘면 금방 한계가 옵니다.</p>
+    <ul>
+      <li><strong>쓰는 도중이 보입니다.</strong> 파일 100개를 쓰는 작업 중에 쿼리가 돌면 50개만 보이고, 작업이 실패하면 반쯤 쓴 파일이 남습니다.</li>
+      <li><strong>파일 목록 조회가 느립니다.</strong> 쿼리마다 S3에 폴더 목록을 물어야 하는데, 파일이 수십만 개면 목록만 받는 데 한참 걸립니다.</li>
+      <li><strong>행 하나 고치기가 어렵습니다.</strong> 개인정보 삭제 요청 하나에 파티션 전체를 다시 써야 합니다.</li>
+      <li><strong>스키마 변경이 위험합니다.</strong> 열 이름을 바꾸면 옛 파일의 열과 맞추지 못해 조용히 null이 나오기도 합니다.</li>
+      <li><strong>되돌릴 수 없습니다.</strong> 어제 실수로 덮어쓴 데이터를 다시 볼 방법이 없습니다.</li>
+    </ul>
+    <p>Netflix가 2017년에 Iceberg를 만들었고(2020년 Apache 최상위 프로젝트), Databricks가 2019년에 Delta Lake를 공개했습니다. Uber가 만든 Hudi(2016년)도 같은 문제를 풉니다. 셋 다 생각은 같습니다. <strong>"테이블 = 폴더 안의 모든 파일"을 "테이블 = 메타데이터가 가리키는 파일 목록"으로 바꾸는 것</strong>입니다.</p>
+
+    <h3>Iceberg는 메타데이터 나무로 기록합니다</h3>
+    <figure class="figure">
+      <svg viewBox="0 0 700 262" role="img" aria-label="Iceberg 메타데이터 구조: 카탈로그, metadata.json, manifest list, manifest, data file" font-family="Pretendard Variable, Pretendard, sans-serif">
+        <!-- 강조 #3182f6 / 보조 #90c2ff / 회색 #b0b8c1 / 박스 fill #fff stroke #e5e8eb / 글씨 #191f28 #4e5968 #8b95a1 -->
+        <g font-size="12" fill="#8b95a1" text-anchor="middle">
+          <text x="70" y="18">카탈로그</text><text x="200" y="18">metadata 파일</text><text x="340" y="18">manifest list</text><text x="480" y="18">manifest</text><text x="615" y="18">data file</text>
+        </g>
+        <rect x="20" y="104" width="100" height="40" rx="6" fill="#fff" stroke="#e5e8eb"/>
+        <text x="70" y="122" fill="#191f28" font-size="12" text-anchor="middle" font-weight="700">logs.events</text>
+        <text x="70" y="137" fill="#8b95a1" font-size="11" text-anchor="middle">현재 = v3</text>
+
+        <rect x="150" y="40" width="100" height="40" rx="6" fill="#fff" stroke="#e5e8eb"/>
+        <text x="200" y="64" fill="#8b95a1" font-size="12" text-anchor="middle">v2.metadata.json</text>
+        <rect x="150" y="104" width="100" height="40" rx="6" fill="#3182f6"/>
+        <text x="200" y="128" fill="#fff" font-size="12" text-anchor="middle">v3.metadata.json</text>
+
+        <rect x="290" y="40" width="100" height="40" rx="6" fill="#fff" stroke="#e5e8eb"/>
+        <text x="340" y="58" fill="#8b95a1" font-size="12" text-anchor="middle">snap-1</text><text x="340" y="72" fill="#8b95a1" font-size="11" text-anchor="middle">(옛 스냅샷)</text>
+        <rect x="290" y="104" width="100" height="40" rx="6" fill="#fff" stroke="#d1d6db"/>
+        <text x="340" y="122" fill="#191f28" font-size="12" text-anchor="middle">snap-2</text><text x="340" y="137" fill="#4e5968" font-size="11" text-anchor="middle">(현재 스냅샷)</text>
+
+        <rect x="430" y="76" width="100" height="36" rx="6" fill="#fff" stroke="#d1d6db"/><text x="480" y="99" fill="#4e5968" font-size="12" text-anchor="middle">manifest A</text>
+        <rect x="430" y="140" width="100" height="36" rx="6" fill="#fff" stroke="#d1d6db"/><text x="480" y="163" fill="#4e5968" font-size="12" text-anchor="middle">manifest B</text>
+
+        <g font-size="11" text-anchor="middle">
+          <rect x="570" y="48" width="90" height="28" rx="5" fill="#f2f4f6" stroke="#d1d6db"/><text x="615" y="66" fill="#4e5968">a.parquet</text>
+          <rect x="570" y="84" width="90" height="28" rx="5" fill="#f2f4f6" stroke="#d1d6db"/><text x="615" y="102" fill="#4e5968">b.parquet</text>
+          <rect x="570" y="132" width="90" height="28" rx="5" fill="#f2f4f6" stroke="#d1d6db"/><text x="615" y="150" fill="#4e5968">c.parquet</text>
+          <rect x="570" y="168" width="90" height="28" rx="5" fill="#f2f4f6" stroke="#d1d6db"/><text x="615" y="186" fill="#4e5968">d.parquet</text>
+        </g>
+        <g stroke="#b0b8c1" stroke-width="1.5" fill="none">
+          <path d="M120 124 H150"/>
+          <path d="M250 60 H290"/>
+          <path d="M250 124 H290"/>
+          <path d="M390 124 L430 94"/><path d="M390 124 L430 158"/>
+          <path d="M390 60 L430 94"/>
+          <path d="M530 94 L570 62"/><path d="M530 94 L570 98"/>
+          <path d="M530 158 L570 146"/><path d="M530 158 L570 182"/>
+        </g>
+        <g font-size="12" fill="#4e5968">
+          <text x="20" y="222">커밋 = 새 metadata 파일을 만들고, 카탈로그의 "현재" 포인터를 한 번에 바꾸기.</text>
+          <text x="20" y="242">옛 스냅샷도 manifest를 공유하며 남아 있어서 과거 시점 조회(time travel)가 됩니다.</text>
+        </g>
+      </svg>
+      <figcaption>테이블의 진짜 내용은 폴더가 아니라 카탈로그가 가리키는 metadata 파일에서 시작하는 나무입니다.</figcaption>
+    </figure>
+    <div class="table-wrap"><table>
+      <thead><tr><th>층</th><th>무엇을 기록하나</th></tr></thead>
+      <tbody>
+        <tr><td>카탈로그</td><td>테이블 이름과 "현재 metadata 파일 위치" 포인터 하나. Hive Metastore, AWS Glue, REST 카탈로그, 로컬 SQLite 등</td></tr>
+        <tr><td>metadata 파일 (JSON)</td><td>스키마(열마다 고유 ID), 파티션 규칙, 스냅샷 목록, 현재 스냅샷. 바뀔 때마다 새 파일</td></tr>
+        <tr><td>manifest list</td><td>스냅샷 하나를 이루는 manifest 목록. 스냅샷마다 하나</td></tr>
+        <tr><td>manifest (Avro)</td><td>데이터 파일 목록과 파일별 파티션 값, 행 수, 열별 min/max</td></tr>
+      </tbody>
+    </table></div>
+    <p>엔진은 S3 폴더 목록을 조회하지 않고 manifest만 읽어서 필요한 파일을 고릅니다. 쓰기는 세 단계로 진행됩니다.</p>
+    <ol>
+      <li>새 데이터를 새 Parquet 파일로 씁니다. 이 단계에서는 아직 아무도 이 파일을 보지 못합니다.</li>
+      <li>새 파일을 담은 manifest, manifest list, 새 스냅샷이 들어간 metadata 파일을 씁니다.</li>
+      <li>카탈로그에 "현재가 v2라면 v3로 바꿔 달라"고 요청합니다. 그사이 다른 사람이 먼저 커밋했으면 실패하고, 최신 상태 위에서 다시 시도합니다(낙관적 동시성 제어).</li>
+    </ol>
+    <p>그래서 읽는 사람은 항상 완성된 스냅샷 하나만 봅니다. 파일을 지우거나 고칠 때도 원본은 그대로 두고 "이 파일은 빠짐"을 새 스냅샷에 적기 때문에, 옛 스냅샷을 그대로 읽을 수 있습니다(time travel). 열을 이름이 아니라 고유 ID로 추적하므로 이름을 바꿔도 옛 파일과 안전하게 맞고, 파티션 규칙(<code>days(ts)</code> 등)도 메타데이터에 적어 두어서 사용자는 <code>WHERE ts &gt; ...</code>만 쓰면 엔진이 알아서 파티션을 거릅니다(hidden partitioning).</p>
+
+    <h3>Delta Lake는 커밋 로그로 기록합니다</h3>
+    <p>Delta Lake는 나무 대신 <strong>번호가 붙은 커밋 로그</strong>를 씁니다. 테이블 폴더 안 <code>_delta_log/</code>에 <code>00000000000000000000.json</code>, <code>…01.json</code>처럼 커밋마다 JSON 파일이 하나씩 쌓이고, 각 파일에 "이 파일 추가(add)", "이 파일 제거(remove)"가 적힙니다. 로그를 처음부터 다시 따라가면 현재 파일 목록이 나오고, 로그가 길어지지 않도록 일정 커밋마다(기본 10번) 그때까지의 상태를 Parquet 체크포인트로 요약합니다. 커밋은 "다음 번호 파일을 먼저 만든 쪽이 이긴다"로 원자성을 얻습니다. S3처럼 "없을 때만 만들기"가 원래 보장되지 않던 저장소에서는 별도 잠금이나 최근 생긴 조건부 쓰기 기능을 쓰는데, 지원 여부는 라이브러리 버전과 설정마다 다릅니다.</p>
+
+    <h2>직접 해 보기</h2>
+    <p>Python 3.9 이상 기준입니다. <code>deltalake</code>와 <code>pyiceberg</code>는 빠르게 바뀌는 라이브러리라 메서드 이름이 버전마다 조금씩 다를 수 있어서, 각 공식 문서의 예제를 따랐습니다. 아래 블록을 한 세션에서 순서대로 실행합니다.</p>
+<pre><code>pip install pyarrow pandas numpy duckdb deltalake "pyiceberg[sql-sqlite,pyarrow]"</code></pre>
+
+    <h3>Arrow 버퍼를 열고, 다른 엔진에 넘기기</h3>
+<pre><code>import numpy as np
+import pyarrow as pa
+import duckdb
+
+# 그림의 세 버퍼 확인
+arr = pa.array(["KR", None, "USA"])
+validity, offsets, data = arr.buffers()
+print(bin(validity.to_pybytes()[0] &amp; 0b111))               # 0b101: 낮은 비트부터 1, 0, 1
+offs = np.frombuffer(offsets, dtype=np.int32)[: len(arr) + 1]
+print(offs, data.to_pybytes()[: offs[-1]])                 # [0 2 2 5] b'KRUSA'
+
+# 작은 로그 테이블을 DuckDB로 바로 조회: 파이썬 변수 이름으로 Arrow 테이블을 스캔
+logs = pa.table({
+    "country":    ["KR", "US", "KR", "JP", "KR", "KR"],
+    "status":     [200, 500, 200, 200, 404, 200],
+    "latency_ms": [120, 830, 95, 140, 60, 110],
+})
+duckdb.sql("SELECT country, avg(latency_ms) AS avg_ms FROM logs GROUP BY country").show()
+
+# IPC 파일로 쓰고 메모리 맵으로 열기: 읽기 변환 없음
+import pyarrow.feather as feather
+feather.write_feather(logs, "logs.arrow", compression="uncompressed")
+with pa.memory_map("logs.arrow", "r") as source:
+    t = pa.ipc.open_file(source).read_all()
+print(t.schema)</code></pre>
+
+    <h3>Delta Lake: 덮어써도 옛 버전이 남는다</h3>
+<pre><code>import os
+from deltalake import DeltaTable, write_deltalake
+
+write_deltalake("events", pa.table({"id": [1, 2, 3], "country": ["KR", "US", "KR"]}))   # 버전 0
+write_deltalake("events", pa.table({"id": [4], "country": ["JP"]}), mode="append")       # 버전 1
+write_deltalake("events", pa.table({"id": [9], "country": ["KR"]}), mode="overwrite")    # 버전 2
+
+dt = DeltaTable("events")
+print(dt.version(), dt.to_pyarrow_table().num_rows)                  # 2 1
+print(DeltaTable("events", version=1).to_pyarrow_table().num_rows)   # 4  (과거 시점)
+print(sorted(os.listdir("events/_delta_log")))                       # 커밋 JSON 세 개
+print(len([f for f in os.listdir("events") if f.endswith(".parquet")]))   # 3</code></pre>
+    <p>지금 테이블은 1행인데 폴더에는 Parquet 파일이 3개 있습니다. 덮어쓰기가 옛 파일을 지우지 않고 로그에 <code>remove</code>만 적었기 때문이고, 그래서 버전 1을 그대로 읽을 수 있습니다. 거꾸로 말하면, 이 폴더의 Parquet을 직접 읽으면 지워진 데이터까지 섞여 나옵니다.</p>
+
+    <h3>Iceberg: 스냅샷과 이름 바꾸기</h3>
+<pre><code>from pyiceberg.catalog.sql import SqlCatalog
+
+wh = os.path.abspath("warehouse")
+os.makedirs(wh, exist_ok=True)
+catalog = SqlCatalog("local", uri=f"sqlite:///{wh}/catalog.db", warehouse=f"file://{wh}")
+catalog.create_namespace("logs")
+
+tbl = catalog.create_table("logs.events", schema=logs.schema)
+tbl.append(logs)                  # 스냅샷 1
+tbl.append(logs.slice(0, 2))      # 스냅샷 2
+
+first = tbl.metadata.snapshots[0].snapshot_id
+print(tbl.scan(snapshot_id=first).to_arrow().num_rows)   # 6 (첫 스냅샷 시점)
+print(tbl.scan().to_arrow().num_rows)                    # 8 (현재)
+
+with tbl.update_schema() as u:                           # 데이터 파일은 그대로 두고 이름만
+    u.rename_column("country", "country_code")
+print(tbl.schema())</code></pre>
+    <p><code>warehouse/logs/events/metadata/</code> 폴더를 열어 보면 커밋마다 <code>*.metadata.json</code>이 하나씩 늘어나 있고, manifest list(<code>snap-*.avro</code>)와 manifest 파일이 보입니다. 그림의 나무가 실제 파일로 있는 것입니다.</p>
+
+    <h2>무엇을 언제 쓰나</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>메모리 표현</th><th>null</th><th>문자열</th><th>다른 도구로 넘기기</th><th>쓰임</th></tr></thead>
+      <tbody>
+        <tr><td>파이썬 객체 (dict, 리스트)</td><td>None</td><td>객체 하나씩</td><td>직렬화 필요</td><td>작은 데이터, 앱 코드</td></tr>
+        <tr><td>NumPy, 예전 pandas</td><td>타입마다 다름 (NaN, None)</td><td>파이썬 객체 배열</td><td>파이썬 안에서만</td><td>수치 계산</td></tr>
+        <tr><td>Arrow</td><td>모든 타입 공통 비트맵</td><td>offsets + 연속 바이트</td><td>변환 없이</td><td>엔진 사이 교환, DuckDB, Polars</td></tr>
+      </tbody>
+    </table></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>테이블 포맷</th><th>기록 방식</th><th>강점</th><th>주로 쓰는 곳</th></tr></thead>
+      <tbody>
+        <tr><td>Hive 스타일 폴더</td><td>폴더 + 카탈로그의 파티션 목록</td><td>단순, 어디서나 읽힘</td><td>오래된 데이터 레이크, 작은 데이터셋</td></tr>
+        <tr><td>Apache Iceberg</td><td>metadata 파일 → manifest list → manifest</td><td>특정 엔진에 묶이지 않음, 파티션과 스키마를 바꾸기 쉬움</td><td>여러 엔진이 같은 테이블을 공유하는 곳</td></tr>
+        <tr><td>Delta Lake</td><td><code>_delta_log/</code> 커밋 로그 + 체크포인트</td><td>Spark, Databricks와 긴밀, 단순한 구조</td><td>Databricks 중심 플랫폼</td></tr>
+        <tr><td>Apache Hudi</td><td>타임라인 + 쓰기 방식 선택</td><td>잦은 upsert, DB 변경분 반영</td><td>DB 변경분을 계속 받아 쌓는 곳</td></tr>
+      </tbody>
+    </table></div>
+    <p class="caption">엔진별 지원 범위(읽기만 되는지, 쓰기와 삭제까지 되는지)는 버전마다 빠르게 바뀝니다. 고르기 전에 쓰는 엔진 버전의 문서를 확인하세요.</p>
+    <p>정리하면, 디스크에 오래 둘 데이터는 Parquet, 프로세스 사이로 넘기거나 메모리에서 계산할 데이터는 Arrow입니다. 테이블 포맷은 한 사람이 추가만 하는 작은 폴더라면 Hive 스타일로 충분하고, Spark로 쓰고 Trino, Athena, DuckDB로 읽는 것처럼 여러 엔진이 공유하면 Iceberg, Databricks 중심이면 Delta Lake, DB 변경분을 분 단위로 계속 반영해야 하면 Hudi를 먼저 검토합니다.</p>
+
+    <h2>1편의 파이프라인에 얹으면</h2>
+<pre><code>앱 → JSON Lines 원본 (s3://logs/raw/)
+   → Spark가 Iceberg 테이블 logs.events 에 append
+        데이터 파일: Parquet (zstd), 파티션 규칙: days(ts), 카탈로그: Glue
+   → Athena / Trino: SELECT ... FROM logs.events WHERE ts &gt; ...
+   → Python 분석: pyiceberg, DuckDB가 Arrow로 받아 pandas, Polars로</code></pre>
+    <p>Spark SQL(3.3 이상)에서는 과거 시점 조회와 행 단위 수정이 SQL 한 줄로 됩니다. Iceberg와 Delta 모두 지원하는 문법입니다.</p>
+<pre><code>SELECT count(*) FROM logs.events TIMESTAMP AS OF '2026-12-05 00:00:00';
+
+MERGE INTO logs.users t
+USING updates u ON t.user_id = u.user_id
+WHEN MATCHED THEN UPDATE SET *
+WHEN NOT MATCHED THEN INSERT *;</code></pre>
+    <p>새로 정해야 할 것은 네 가지입니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>정할 것</th><th>기준</th></tr></thead>
+      <tbody>
+        <tr><td>테이블 포맷과 카탈로그</td><td>읽고 쓸 엔진 목록을 먼저 적고, 모두가 쓰기까지 지원하는 조합으로. 카탈로그는 한 번 정하면 바꾸기 번거로움</td></tr>
+        <tr><td>정리 작업 일정</td><td>작은 파일 합치기(Iceberg <code>rewrite_data_files</code>, Delta <code>OPTIMIZE</code>)와 옛 스냅샷 지우기(<code>expire_snapshots</code>, <code>VACUUM</code>)를 주기적으로. 보존 기간이 곧 되돌릴 수 있는 기간이고, Delta VACUUM의 기본 보존 기간은 7일</td></tr>
+        <tr><td>수정 방식</td><td>고칠 때 파일을 바로 다시 쓰면(Copy-on-Write) 읽기가 빠르고 쓰기가 느림. 삭제 표시만 따로 쓰고 읽을 때 합치면(Merge-on-Read) 반대. 수정이 잦으면 후자 + 자주 정리</td></tr>
+        <tr><td>파이썬 쪽 경로</td><td>Parquet → Arrow → DuckDB, Polars, Arrow 기반 pandas로 이어 가면 중간 변환이 줄어듦. PySpark는 <code>spark.sql.execution.arrow.pyspark.enabled</code>를 켜면 <code>toPandas()</code>가 Arrow로 넘김</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>자주 하는 실수</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>증상</th><th>원인</th><th>해결</th></tr></thead>
+      <tbody>
+        <tr><td>지운 데이터가 분석 결과에 다시 나옴</td><td>테이블 폴더의 Parquet을 직접 읽음. 장부에서 빠진 파일까지 읽힘</td><td>항상 테이블 포맷 라이브러리나 엔진으로 읽기</td></tr>
+        <tr><td>S3 비용이 데이터보다 빠르게 늘어남</td><td>옛 스냅샷과 덮어쓴 파일을 지우지 않음</td><td>스냅샷 만료, VACUUM을 보존 정책에 맞춰 예약</td></tr>
+        <tr><td>VACUUM 뒤 오래 돌던 쿼리가 "파일 없음"으로 실패</td><td>보존 기간이 너무 짧아 아직 읽는 스냅샷의 파일까지 지움</td><td>가장 긴 쿼리와 되돌리기 요구보다 보존 기간을 길게</td></tr>
+        <tr><td>스트리밍 append 뒤 쿼리가 점점 느려짐</td><td>몇 초마다 커밋해 작은 파일과 메타데이터가 폭증</td><td>커밋 간격을 늘리고 주기적으로 합치기</td></tr>
+        <tr><td>Arrow 테이블을 pandas로 바꾸자 메모리가 두 배</td><td><code>to_pandas()</code>가 문자열 등을 파이썬 객체로 복사</td><td>필요한 열만 바꾸기, <code>types_mapper=pd.ArrowDtype</code>, 아예 DuckDB나 Polars에서 처리</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>셀프 체크</h2>
+    <details class="qa"><summary>Q. Arrow 문자열 배열 ["a", "bc", null, "def"]의 offsets는?</summary><p>[0, 1, 3, 3, 6]입니다. 값이 4개라 offsets는 5개이고, null 자리는 길이 0이라 3에서 3입니다. data 버퍼는 b"abcdef"입니다.</p></details>
+    <details class="qa"><summary>Q. Parquet과 Arrow는 둘 다 열 기반인데 왜 둘 다 필요한가?</summary><p>목적이 다릅니다. Parquet은 디스크에 작게 두려고 인코딩하고 압축한 모양이라 읽을 때 풀어야 하고, Arrow는 메모리에서 바로 계산하려고 풀어 둔 모양이라 크지만 바로 쓸 수 있습니다. 보통 Parquet으로 저장하고 Arrow로 풀어서 계산합니다.</p></details>
+    <details class="qa"><summary>Q. Hive 스타일 테이블에서 쓰는 도중의 데이터가 보이는 이유와, Iceberg가 이를 막는 방법은?</summary><p>Hive 스타일은 폴더에 있는 파일이 곧 테이블이라 파일이 생기는 대로 보입니다. Iceberg는 새 파일을 다 쓴 뒤 새 metadata 파일을 만들고 카탈로그 포인터를 한 번에 바꾸므로, 읽는 쪽은 바뀌기 전이나 후의 완성된 스냅샷 하나만 봅니다.</p></details>
+    <details class="qa"><summary>Q. Delta 테이블을 overwrite했는데 S3 용량이 줄지 않았다. 왜인가?</summary><p>overwrite는 옛 파일을 로그에서 remove로 표시할 뿐 지우지 않습니다. 과거 시점 조회를 위해 남겨 두는 것이고, VACUUM으로 보존 기간이 지난 파일을 지워야 용량이 줄어듭니다.</p></details>
+    <details class="qa"><summary>Q. Iceberg에서 열 이름을 바꿔도 옛 Parquet 파일을 다시 쓰지 않아도 되는 이유는?</summary><p>Iceberg는 열을 이름이 아니라 고유 ID로 추적하고, 데이터 파일에도 그 ID가 기록됩니다. 이름은 metadata의 표시일 뿐이라 이름을 바꿔도 ID로 옛 파일의 열과 정확히 연결됩니다.</p></details>
+
+    <h2>정리</h2>
+    <div class="summary"><ul>
+      <li>Arrow는 메모리 속 열 배치(validity 비트맵, offsets, data 버퍼)를 언어와 상관없이 하나로 정한 표준이고, 같은 규격끼리는 변환 없이 데이터를 넘깁니다.</li>
+      <li>Parquet은 디스크용(인코딩, 압축), Arrow는 메모리용(바로 계산)이며, Parquet을 읽는 일은 대개 Arrow로 푸는 일입니다.</li>
+      <li>테이블 포맷은 "폴더 안의 모든 파일"이 아니라 "메타데이터가 가리키는 파일 목록"을 테이블로 봅니다.</li>
+      <li>그 덕분에 쓰는 도중이 보이지 않고, 과거 시점을 읽고, 스키마를 안전하게 바꾸고, 폴더 목록 없이 파일을 찾습니다.</li>
+      <li>대신 정리 작업(합치기, 스냅샷 만료)을 직접 운영해야 하고, 테이블 폴더의 파일을 직접 읽으면 안 됩니다.</li>
+      <li>더 나아간다면 Arrow 배치를 한 번에 수천 행씩 계산하는 벡터화 실행 엔진(DuckDB, DataFusion, 3편에서 짚습니다), 그리고 테이블 이름과 권한을 관리하는 카탈로그(Iceberg REST, Unity Catalog)를 보면 좋습니다.</li>
+    </ul></div>
+
+    <h3>용어</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>용어</th><th>뜻</th></tr></thead>
+      <tbody>
+        <tr><td>직렬화</td><td>메모리 속 객체를 파일이나 네트워크로 보낼 바이트로 바꾸는 일</td></tr>
+        <tr><td>RecordBatch / Table</td><td>길이가 같은 Arrow 열 배열들과 스키마의 묶음 / 그 묶음 여러 개를 이은 표</td></tr>
+        <tr><td>zero-copy</td><td>데이터를 옮기거나 변환하지 않고 버퍼 위치만 넘겨 바로 쓰는 것</td></tr>
+        <tr><td>Arrow IPC / Feather / Flight</td><td>Arrow 데이터를 바이트로 쓰는 규격 / 그 파일 형식 / 그것을 네트워크로 주고받는 프로토콜</td></tr>
+        <tr><td>파일 포맷 / 테이블 포맷</td><td>파일 하나 안의 바이트 배치(Parquet) / 어떤 파일들이 지금 테이블인지의 기록(Iceberg)</td></tr>
+        <tr><td>카탈로그</td><td>테이블 이름 → 현재 metadata 파일 위치. 스키마와 파일 목록은 스토리지 쪽 메타데이터에 있음</td></tr>
+        <tr><td>스냅샷 / time travel</td><td>어느 시점의 테이블 전체 상태 / 그 옛 상태를 그대로 읽기</td></tr>
+        <tr><td>Copy-on-Write / Merge-on-Read</td><td>수정할 때 파일을 다시 쓰기 / 삭제 표시만 쓰고 읽을 때 합치기</td></tr>
+        <tr><td>레이크하우스</td><td>데이터 레이크 위에 테이블 포맷을 얹어 웨어하우스처럼 트랜잭션과 SQL 관리를 하는 방식. 사람마다 범위가 조금씩 다른 말</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>참고 자료</h3>
+    <ul>
+      <li><a href="https://arrow.apache.org/docs/format/Columnar.html">Apache Arrow: Columnar Format</a></li>
+      <li><a href="https://arrow.apache.org/docs/python/ipc.html">pyarrow: Streaming, Serialization, and IPC</a></li>
+      <li><a href="https://iceberg.apache.org/spec/">Apache Iceberg: Table Spec</a>, <a href="https://py.iceberg.apache.org/">PyIceberg</a></li>
+      <li><a href="https://github.com/delta-io/delta/blob/master/PROTOCOL.md">Delta Lake Transaction Log Protocol</a>, <a href="https://delta-io.github.io/delta-rs/">delta-rs</a></li>
+      <li><a href="https://hudi.apache.org/docs/overview">Apache Hudi: Overview</a></li>
+    </ul>
+
+    <nav class="series-pager" aria-label="이전·다음 편">
+      <a href="../data-format-parquet/"><span>← 이전 1편</span>CSV에서 Parquet까지</a>
+      <a class="next" href="../data-format-ml/"><span>다음 3편 →</span>학습 데이터 포맷</a>
+    </nav>
+  </main>
+  <footer class="site-footer">naelog · dev</footer>
+  <script src="../../assets/edit.js"></script>
+</body>
+</html>

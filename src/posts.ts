@@ -20,7 +20,7 @@ function meta(html: string, name: string): string {
 export function getPosts(lang: 'ko' | 'en' = 'ko'): PostInfo[] {
   const dir = path.join(process.cwd(), 'public', ...(lang === 'en' ? ['en'] : []), 'posts');
   if (!fs.existsSync(dir)) return [];
-  return fs.readdirSync(dir, { withFileTypes: true })
+  const posts = fs.readdirSync(dir, { withFileTypes: true })
     .filter((d) => d.isDirectory() && fs.existsSync(path.join(dir, d.name, 'index.html')))
     .map((d) => {
       const html = fs.readFileSync(path.join(dir, d.name, 'index.html'), 'utf8');
@@ -36,20 +36,33 @@ export function getPosts(lang: 'ko' | 'en' = 'ko'): PostInfo[] {
         category: meta(html, 'post:category') || '기타',
         // 태그는 쉼표로 나눈다. 태그 안의 쉼표는 \, 로 쓴다 (예: Peau noire\, masques blancs)
         tags: meta(html, 'post:tags').split(/(?<!\\),/).map((t) => t.replace(/\\,/g, ',').trim()).filter(Boolean),
-        // 시리즈 글의 편 번호. 같은 날짜면 뒤 편이 위로 온다
+        // 시리즈 글의 편 번호. 같은 날짜면 시리즈끼리 모으고 뒤 편이 위로 온다
         series: meta(html, 'post:series'),
         part: Number(meta(html, 'post:part')) || 0,
         draft: meta(html, 'post:draft') === 'true',
       };
     })
-    .filter((p) => !p.draft)
-    .sort((a, b) => b.date.localeCompare(a.date) || b.part - a.part);
+    .filter((p) => !p.draft);
+  return sortPosts(posts);
+}
+
+// 최신 글이 위, 오래된 글이 아래. 같은 날짜의 시리즈 글은 시리즈끼리 모으고 뒤 편이 위로 온다(1편이 맨 아래).
+// 같은 날짜에 시리즈가 여럿이면 1편 slug의 알파벳이 뒤인 시리즈를 나중에 쓴 것으로 보고 위에 둔다.
+export function sortPosts(list: PostInfo[]): PostInfo[] {
+  const first = new Map<string, string>();
+  for (const p of list) {
+    if (!p.series) continue;
+    const k = `${p.date}|${p.series}`;
+    if (!first.has(k) || p.slug < first.get(k)!) first.set(k, p.slug);
+  }
+  const group = (p: PostInfo) => (p.series ? first.get(`${p.date}|${p.series}`)! : p.slug);
+  return [...list].sort((a, b) => b.date.localeCompare(a.date) || Number(!!b.series) - Number(!!a.series) || group(b).localeCompare(group(a)) || b.part - a.part);
 }
 
 // 목록 화면에 보일 글. 영어 목록은 영어판이 있는 로그(dev)는 영어 글, 나머지는 한국어 글을 보여 준다.
 export function listPosts(lang: 'ko' | 'en', log?: string): PostInfo[] {
   const all = lang === 'en'
-    ? [...getPosts('en'), ...getPosts('ko').filter((p) => !logOf(p.log).enPosts)].sort((a, b) => b.date.localeCompare(a.date) || b.part - a.part)
+    ? sortPosts([...getPosts('en'), ...getPosts('ko').filter((p) => !logOf(p.log).enPosts)])
     : getPosts();
   return all.filter((p) => !log || p.log === log);
 }

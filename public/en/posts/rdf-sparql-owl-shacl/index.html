@@ -1,0 +1,444 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SPARQL, OWL, SHACL: querying, reasoning over and validating a graph · naelog</title>
+  <meta name="description" content="We query a data catalog graph seeded with three problems using SPARQL, infer unstated facts with RDFS/OWL, and validate it with SHACL, seeing for ourselves why reasoning and validation move in opposite directions." />
+  <!-- 홈 목록에 쓰이는 정보 -->
+  <meta name="post:log" content="dev" />
+  <meta name="post:date" content="2026-12-06" />
+  <meta name="post:series" content="RDF" />
+  <meta name="post:part" content="2" />
+  <meta name="post:category" content="Data" />
+  <meta name="post:tags" content="SPARQL, OWL, SHACL, Ontology, Knowledge graph" />
+  <link rel="stylesheet" href="../../../assets/naedevlog.css" />
+  <link rel="alternate" hreflang="ko" href="../../../posts/rdf-sparql-owl-shacl/" />
+  <script src="../../../assets/site.js"></script>
+  <style>
+    /* 설명이 긴 표는 칸 안에서 줄바꿈한다 */
+    .table-wrap td:not(.num) { white-space: normal; min-width: 7em; }
+    .table-wrap th { white-space: nowrap; }
+    /* 셀프 체크: 답은 접어 둔다 */
+    details.qa { border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px; margin: 0 0 12px; }
+    details.qa summary { cursor: pointer; font-weight: 600; color: var(--text); }
+    details.qa[open] summary { margin-bottom: 10px; }
+    details.qa p { margin: 0; color: var(--sub); }
+  </style>
+</head>
+<body>
+  <header class="site-header"><div class="inner">
+    <a class="logo" href="../../">naelog</a>
+    <nav class="nav">
+      <a href="../../dev/" aria-current="page">dev</a>
+      <a href="../../book/">book</a>
+      <a href="../../scrap/">scrap</a>
+    </nav>
+  </div></header>
+
+  <main class="wrap">
+    <div class="category">RDF · Part 2</div>
+    <h1>SPARQL, OWL, SHACL: querying, reasoning over and validating a graph</h1>
+    <p class="lead">Once you have a graph, there are three jobs: find the shapes you want, derive facts nobody wrote down, and check that it follows the rules. We do all three in turn on data seeded with three problems, and see in particular why reasoning and validation move in opposite directions.</p>
+    <div class="post-meta">
+      <span>2026.12.06</span><span class="dot"></span><span>18 min</span>
+      <span class="tag">SPARQL</span><span class="tag">OWL</span><span class="tag">SHACL</span><span class="tag">Ontology</span><span class="tag">Knowledge graph</span>
+    </div>
+
+    <nav class="series" aria-label="RDF series">
+      <div class="series-label">RDF notes · 3 parts</div>
+      <a href="../rdf-turtle/"><span>Part 1</span>Data model and serialization<small>RDF and Turtle: data as three-word sentences</small></a>
+      <a href="../rdf-sparql-owl-shacl/" aria-current="page"><span>Part 2 · reading now</span>Querying, reasoning, validating<small>SPARQL, RDFS/OWL, SHACL</small></a>
+      <a href="../rdf-knowledge-graph-llm/"><span>Part 3</span>Knowledge graphs and LLMs<small>RML, text-to-SPARQL, GraphRAG</small></a>
+    </nav>
+
+    <p><strong>Part 1 recap:</strong> RDF is a graph of (subject, predicate, object) triples, and global IRIs on things and predicates let data from different sources merge. Turtle is one syntax for writing that graph.</p>
+    <p>Say you've tied several teams' dataset metadata into a graph. Now you have to answer questions like "if the payments data breaks, how far does the damage reach?" and "are there datasets without a title?"</p>
+
+    <div class="callout info"><span class="label">In plain terms · finding, deducing, inspecting</span>
+      <ul>
+        <li><strong>SPARQL is finding.</strong> A query language for asking "find every place connected in this shape".</li>
+        <li><strong>RDFS and OWL are deducing.</strong> From the rule "a dataset is an asset" and the fact "orders is a dataset", they derive the unwritten "orders is an asset".</li>
+        <li><strong>SHACL is inspecting.</strong> It holds a checklist like "every dataset must have a title" up to the data and reports where it's violated.</li>
+      </ul>
+      <p>The second and third are easy to confuse. RDFS/OWL looks like a database schema, so it's easily mistaken for an inspection tool, but when it sees data that doesn't fit its rules, <strong>it raises no error and instead creates new facts to make it fit</strong>. The hands-on in this post shows exactly that.</p>
+    </div>
+
+    <h2>The example: a catalog seeded with three problems</h2>
+    <p>Five datasets and three teams. Three problems are planted on purpose: a misspelled team IRI (<code>ex:comerce</code>), a row count stored as a string (<code>"50000"</code>), and a dataset without a title (<code>ex:churn-model-input</code>).</p>
+<pre><code>@prefix ex:      &lt;https://data.example.org/id/&gt; .
+@prefix voc:     &lt;https://data.example.org/vocab#&gt; .
+@prefix dcat:    &lt;http://www.w3.org/ns/dcat#&gt; .
+@prefix dcterms: &lt;http://purl.org/dc/terms/&gt; .
+@prefix prov:    &lt;http://www.w3.org/ns/prov#&gt; .
+@prefix foaf:    &lt;http://xmlns.com/foaf/0.1/&gt; .
+
+ex:payments a dcat:Dataset ;
+    dcterms:title "Payments"@en ; dcterms:publisher ex:finance ; voc:rowCount 1200000 .
+
+ex:orders a dcat:Dataset ;
+    dcterms:title "Orders"@en ; dcterms:publisher ex:commerce ; voc:rowCount 800000 ;
+    prov:wasDerivedFrom ex:payments .
+
+ex:daily-sales a dcat:Dataset ;
+    dcterms:title "Daily sales"@en ; dcterms:publisher ex:comerce ;   # typo
+    voc:rowCount 365 ;
+    prov:wasDerivedFrom ex:orders .
+
+ex:users a dcat:Dataset ;
+    dcterms:title "Users"@en ; dcterms:publisher ex:commerce ;
+    voc:rowCount "50000" .                                          # string
+
+ex:churn-model-input a dcat:Dataset ;                               # no title
+    dcterms:publisher ex:ml ;
+    prov:wasDerivedFrom ex:daily-sales , ex:users .
+
+ex:finance  a foaf:Organization ; foaf:name "Finance team" .
+ex:commerce a foaf:Organization ; foaf:name "Commerce team" .
+ex:ml       a foaf:Organization ; foaf:name "ML team" .</code></pre>
+    <p><code>prov:wasDerivedFrom</code> is a public vocabulary term for "was derived from", and <code>voc:</code> is a vocabulary our organization made itself. Drawing just the derivation links looks like this.</p>
+    <figure class="figure">
+      <svg viewBox="0 0 700 176" role="img" aria-label="Dataset derivation: churn-model-input derives from daily-sales and users, daily-sales from orders, orders from payments" font-family="Pretendard Variable, Pretendard, sans-serif">
+        <!-- 강조 #3182f6 / 보조 #90c2ff / 회색 #b0b8c1 / 박스 fill #fff stroke #e5e8eb / 글씨 #191f28 #4e5968 #8b95a1 -->
+        <defs><marker id="lin-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#b0b8c1"/></marker></defs>
+        <g font-size="13" text-anchor="middle">
+          <rect x="20" y="30" width="120" height="36" rx="8" fill="#fff" stroke="#d1d6db"/><text x="80" y="53" fill="#191f28">payments</text>
+          <rect x="180" y="30" width="120" height="36" rx="8" fill="#fff" stroke="#d1d6db"/><text x="240" y="53" fill="#191f28">orders</text>
+          <rect x="340" y="30" width="120" height="36" rx="8" fill="#fff" stroke="#d1d6db"/><text x="400" y="53" fill="#191f28">daily-sales</text>
+          <rect x="340" y="108" width="120" height="36" rx="8" fill="#fff" stroke="#d1d6db"/><text x="400" y="131" fill="#191f28">users</text>
+          <rect x="520" y="68" width="160" height="38" rx="8" fill="#3182f6"/><text x="600" y="92" fill="#fff" font-weight="700">churn-model-input</text>
+        </g>
+        <g stroke="#b0b8c1" stroke-width="1.5" fill="none" marker-end="url(#lin-ar)">
+          <path d="M520 80 L462 54"/><path d="M520 94 L462 122"/><path d="M340 48 H302"/><path d="M180 48 H142"/>
+        </g>
+        <text x="20" y="166" fill="#4e5968" font-size="12">Arrow = prov:wasDerivedFrom (derived → source). Leftward is upstream, rightward is downstream.</text>
+      </svg>
+      <figcaption>churn-model-input has four upstream datasets. Only two are written directly; the rest appear only by following the arrows onward.</figcaption>
+    </figure>
+
+    <h2>SPARQL: find every spot that matches the pattern</h2>
+    <p>The core of a SPARQL query is the <strong>triple patterns</strong> inside <code>WHERE { }</code>. They look exactly like triples, except some slots hold <code>?variables</code>. The engine finds every combination of variable values for which the whole pattern matches at once. In SQL terms, you write joins in the shape of a graph.</p>
+<pre><code># datasets per team
+SELECT ?teamName (COUNT(?ds) AS ?n) WHERE {
+  ?ds a dcat:Dataset ;
+      dcterms:publisher ?team .
+  ?team foaf:name ?teamName .
+}
+GROUP BY ?teamName
+ORDER BY DESC(?n)</code></pre>
+    <p>The result is Commerce team 2, Finance team 1, ML team 1. But the commerce team has three datasets. Because <code>ex:daily-sales</code> points to a misspelled team (<code>ex:comerce</code>), it doesn't match the <code>foaf:name</code> pattern and drops out <strong>silently</strong>. If even one pattern fails to match, that row is as good as nonexistent. This is the first behavior to learn in SPARQL, and the first problem shows its face here.</p>
+    <p>Derivation is followed with a <strong>property path</strong>. A <code>+</code> after a predicate means "one or more times in a row".</p>
+<pre><code># everything upstream
+SELECT ?up WHERE { ex:churn-model-input prov:wasDerivedFrom+ ?up }
+# → daily-sales, users, orders, payments
+
+# everything downstream (impact analysis): if payments breaks, how far does it reach?
+SELECT ?down WHERE { ?down prov:wasDerivedFrom+ ex:payments }
+# → orders, daily-sales, churn-model-input</code></pre>
+    <p>What would have been a long recursive query in SQL is one line. Frequently used syntax in one place:</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Syntax</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td><code>OPTIONAL { }</code></td><td>Attaches if present, keeps the row if not (SQL's LEFT JOIN)</td></tr>
+        <tr><td><code>FILTER( )</code></td><td>Filters by a condition. <code>lang()</code>, <code>datatype()</code>, <code>regex()</code>, comparisons</td></tr>
+        <tr><td><code>FILTER NOT EXISTS { }</code></td><td>Only those <strong>without</strong> this pattern</td></tr>
+        <tr><td><code>GROUP BY</code>, <code>COUNT</code></td><td>Aggregation</td></tr>
+        <tr><td>Property paths <code>+ * ^ /</code></td><td>One or more, zero or more, backwards, in sequence</td></tr>
+        <tr><td><code>CONSTRUCT</code></td><td>Returns a new RDF graph instead of a table</td></tr>
+        <tr><td><code>ASK</code></td><td>True/false: is there at least one match</td></tr>
+        <tr><td><code>INSERT DATA</code>, <code>DELETE/INSERT WHERE</code></td><td>Modify the graph (SPARQL Update)</td></tr>
+      </tbody>
+    </table></div>
+    <p>SPARQL became a standard in 2008, and today's SPARQL 1.1, with aggregation, property paths and updates, in 2013. Real engines narrow candidates with indexes rather than trying the pattern everywhere, so queries with the same meaning can differ greatly in speed depending on pattern order and property path scope.</p>
+
+    <h2>RDFS and OWL: deriving facts nobody wrote</h2>
+    <p>If team A uses <code>dcterms:publisher</code> and team B its own <code>voc:owner</code>, where do you record that they mean the same thing? RDF writes such rules as triples too. The vocabulary for relationships between classes and properties is <strong>RDFS</strong>, and <strong>OWL</strong> adds richer rules on top. A bundle of rules written this way is called an <strong>ontology</strong>. Here's our organization's small ontology.</p>
+<pre><code>@prefix rdfs: &lt;http://www.w3.org/2000/01/rdf-schema#&gt; .
+@prefix owl:  &lt;http://www.w3.org/2002/07/owl#&gt; .
+
+voc:Asset a rdfs:Class .
+dcat:Dataset rdfs:subClassOf voc:Asset .            # a dataset is a kind of asset
+
+voc:owner rdfs:range foaf:Organization .            # owner values are organizations
+dcterms:publisher rdfs:subPropertyOf voc:owner .     # publisher is a kind of owner
+
+voc:upstream a owl:TransitiveProperty .             # upstream of upstream is upstream
+prov:wasDerivedFrom rdfs:subPropertyOf voc:upstream .
+voc:downstream owl:inverseOf voc:upstream .         # downstream is upstream reversed</code></pre>
+    <p>Run a reasoner (a program that applies rules to produce new triples) and triples like these appear.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Rule</th><th>Existing fact</th><th>New fact</th></tr></thead>
+      <tbody>
+        <tr><td><code>rdfs:subClassOf</code></td><td>orders is a dataset</td><td>orders is an asset</td></tr>
+        <tr><td><code>rdfs:subPropertyOf</code></td><td>orders' publisher is the commerce team</td><td>orders' owner is the commerce team</td></tr>
+        <tr><td><code>owl:TransitiveProperty</code></td><td>churn → daily-sales → orders → payments</td><td>churn's upstream includes payments (all the way through)</td></tr>
+        <tr><td><code>owl:inverseOf</code></td><td>orders' upstream is payments</td><td>payments' downstream is orders</td></tr>
+        <tr><td><code>rdfs:range</code></td><td>daily-sales' owner is <code>ex:comerce</code> (typo)</td><td><strong><code>ex:comerce</code> is an organization</strong></td></tr>
+      </tbody>
+    </table></div>
+    <p>Look at the last row. Instead of being caught as an error, the misspelled <code>ex:comerce</code> gets <strong>classified as an organization</strong>. <code>rdfs:range</code> isn't a constraint saying "values must be organizations"; it's an inference rule saying "used as a value, therefore an organization". This is where people used to database schemas go wrong most often.</p>
+    <p>OWL also has rules like <code>owl:sameAs</code> (two IRIs are the same thing), <code>owl:disjointWith</code> (no member may belong to both classes) and <code>owl:FunctionalProperty</code> (a property with only one value). Reasoning over all of OWL can be very expensive, so three tractable subsets, called profiles, are defined: EL for large taxonomies, QL for database queries and RL for rule engines. The <code>owlrl</code> library in the hands-on below implements RL, as the name says.</p>
+
+    <h3>The open world assumption</h3>
+    <p>The root reason RDFS and OWL can't be inspection tools is the <strong>open world assumption</strong>. What isn't written is treated as "unknown", not "false". Seeing a dataset with no title triple, it concludes not "there is no title" but "there's probably a title somewhere that just isn't written here". It was designed for the web, where anyone can add facts.</p>
+    <p>There's one more thing. OWL <strong>doesn't assume that different names mean different things</strong>. So if you declare "only one owning team" (FunctionalProperty) and then write two owning teams, instead of an error it infers "the two teams are the same team" (<code>owl:sameAs</code>). We'll see it in the hands-on.</p>
+    <p>Relational databases and SHACL use the opposite, the <strong>closed world assumption</strong>: the data you have is all there is, and what's missing is missing. Quality checks need this side.</p>
+
+    <h2>SHACL: report where the rules are broken</h2>
+    <p>SHACL (a W3C standard from 2017) writes inspection rules as RDF called <strong>shapes</strong>. A shape states which nodes to check (target) and what conditions they must satisfy (constraints).</p>
+<pre><code>@prefix sh:  &lt;http://www.w3.org/ns/shacl#&gt; .
+@prefix rdf: &lt;http://www.w3.org/1999/02/22-rdf-syntax-ns#&gt; .
+@prefix xsd: &lt;http://www.w3.org/2001/XMLSchema#&gt; .
+
+voc:DatasetShape a sh:NodeShape ;
+    sh:targetClass dcat:Dataset ;                 # check every dataset
+    sh:property [
+        sh:path dcterms:title ;
+        sh:minCount 1 ;                           # at least one title
+        sh:datatype rdf:langString ;              # string with a language tag
+        sh:message "A dataset needs at least one title with a language tag" ;
+    ] ;
+    sh:property [
+        sh:path dcterms:publisher ;
+        sh:minCount 1 ; sh:maxCount 1 ;           # exactly one owning team
+        sh:class foaf:Organization ;              # value must be a node declared an organization
+    ] ;
+    sh:property [
+        sh:path voc:rowCount ;
+        sh:datatype xsd:integer ;                 # row count is an integer
+    ] .</code></pre>
+    <p>There are more conditions, like IRI vs literal (<code>sh:nodeKind</code>), regular expressions (<code>sh:pattern</code>), allowed values (<code>sh:in</code>) and value ranges (<code>sh:minInclusive</code>), and when rules can't express something, a SPARQL query can serve as a condition. Results come out as RDF called a <strong>validation report</strong>. It holds whether the data conforms (<code>sh:conforms</code>) and, for each violation, which node, which property, what value and what message, so the report itself can be queried with SPARQL and stored.</p>
+    <figure class="figure">
+      <svg viewBox="0 0 700 200" role="img" aria-label="Reasoning versus validation: data and ontology go to the reasoner and become a larger graph; data and SHACL shapes go to the validator and become a report" font-family="Pretendard Variable, Pretendard, sans-serif">
+        <!-- 강조 #3182f6 / 보조 #90c2ff / 회색 #b0b8c1 / 박스 fill #fff stroke #e5e8eb / 글씨 #191f28 #4e5968 #8b95a1 -->
+        <g stroke="#b0b8c1" stroke-width="1.5" fill="none">
+          <path d="M190 40 L260 70"/><path d="M190 100 L260 70"/>
+          <path d="M190 40 L260 140"/><path d="M190 160 L260 140"/>
+          <path d="M190 100 L260 140" stroke-dasharray="5 4"/>
+          <path d="M410 70 H480"/><path d="M410 140 H480"/>
+        </g>
+        <g font-size="13">
+          <rect x="20" y="20" width="170" height="40" rx="8" fill="#fff" stroke="#d1d6db"/><text x="105" y="45" fill="#191f28" text-anchor="middle">Data (facts)</text>
+          <rect x="20" y="80" width="170" height="40" rx="8" fill="#fff" stroke="#d1d6db"/><text x="105" y="105" fill="#191f28" text-anchor="middle">Ontology (RDFS/OWL)</text>
+          <rect x="20" y="140" width="170" height="40" rx="8" fill="#fff" stroke="#d1d6db"/><text x="105" y="165" fill="#191f28" text-anchor="middle">SHACL shapes</text>
+          <rect x="260" y="50" width="150" height="40" rx="8" fill="#90c2ff"/><text x="335" y="75" fill="#191f28" text-anchor="middle" font-weight="700">Reasoner (owlrl)</text>
+          <rect x="260" y="120" width="150" height="40" rx="8" fill="#3182f6"/><text x="335" y="145" fill="#fff" text-anchor="middle" font-weight="700">Validator (pyshacl)</text>
+          <rect x="480" y="50" width="200" height="40" rx="8" fill="#fff" stroke="#e5e8eb"/><text x="580" y="75" fill="#4e5968" text-anchor="middle">Graph with more triples</text>
+          <rect x="480" y="120" width="200" height="40" rx="8" fill="#fff" stroke="#e5e8eb"/><text x="580" y="145" fill="#4e5968" text-anchor="middle">Report (conforms, violations)</text>
+        </g>
+      </svg>
+      <figcaption>Reasoning adds triples to the data; validation leaves the data alone and only produces a report. Whether to reason before validating (dashed) is a choice.</figcaption>
+    </figure>
+
+    <h2>Hands-on</h2>
+    <p>Python 3.9 or later, rdflib 7, owlrl 7, pyshacl 0.2x. Run the blocks below in order in one session.</p>
+<pre><code>pip install rdflib owlrl pyshacl</code></pre>
+    <p>First prepare the data, ontology and shapes as strings. The content matches the above, and the prefixes are written once and shared by Turtle and SPARQL.</p>
+<pre><code>from rdflib import Graph
+import owlrl
+from pyshacl import validate
+
+PREFIXES = """
+@prefix ex:      &lt;https://data.example.org/id/&gt; .
+@prefix voc:     &lt;https://data.example.org/vocab#&gt; .
+@prefix dcat:    &lt;http://www.w3.org/ns/dcat#&gt; .
+@prefix dcterms: &lt;http://purl.org/dc/terms/&gt; .
+@prefix prov:    &lt;http://www.w3.org/ns/prov#&gt; .
+@prefix foaf:    &lt;http://xmlns.com/foaf/0.1/&gt; .
+@prefix rdf:     &lt;http://www.w3.org/1999/02/22-rdf-syntax-ns#&gt; .
+@prefix rdfs:    &lt;http://www.w3.org/2000/01/rdf-schema#&gt; .
+@prefix owl:     &lt;http://www.w3.org/2002/07/owl#&gt; .
+@prefix sh:      &lt;http://www.w3.org/ns/shacl#&gt; .
+@prefix xsd:     &lt;http://www.w3.org/2001/XMLSchema#&gt; .
+"""
+Q = PREFIXES.replace("@prefix", "PREFIX").replace(" .\n", "\n")   # prefixes for SPARQL
+
+DATA = """
+ex:payments a dcat:Dataset ; dcterms:title "Payments"@en ; dcterms:publisher ex:finance ; voc:rowCount 1200000 .
+ex:orders a dcat:Dataset ; dcterms:title "Orders"@en ; dcterms:publisher ex:commerce ; voc:rowCount 800000 ;
+    prov:wasDerivedFrom ex:payments .
+ex:daily-sales a dcat:Dataset ; dcterms:title "Daily sales"@en ; dcterms:publisher ex:comerce ; voc:rowCount 365 ;
+    prov:wasDerivedFrom ex:orders .
+ex:users a dcat:Dataset ; dcterms:title "Users"@en ; dcterms:publisher ex:commerce ; voc:rowCount "50000" .
+ex:churn-model-input a dcat:Dataset ; dcterms:publisher ex:ml ;
+    prov:wasDerivedFrom ex:daily-sales , ex:users .
+ex:finance  a foaf:Organization ; foaf:name "Finance team" .
+ex:commerce a foaf:Organization ; foaf:name "Commerce team" .
+ex:ml       a foaf:Organization ; foaf:name "ML team" .
+"""
+
+ONTO = """
+voc:Asset a rdfs:Class .
+dcat:Dataset rdfs:subClassOf voc:Asset .
+voc:owner rdfs:range foaf:Organization .
+dcterms:publisher rdfs:subPropertyOf voc:owner .
+voc:upstream a owl:TransitiveProperty .
+prov:wasDerivedFrom rdfs:subPropertyOf voc:upstream .
+voc:downstream owl:inverseOf voc:upstream .
+"""
+
+SHAPES = """
+voc:DatasetShape a sh:NodeShape ;
+    sh:targetClass dcat:Dataset ;
+    sh:property [ sh:path dcterms:title ; sh:minCount 1 ; sh:datatype rdf:langString ;
+                  sh:message "A dataset needs at least one title with a language tag" ] ;
+    sh:property [ sh:path dcterms:publisher ; sh:minCount 1 ; sh:maxCount 1 ; sh:class foaf:Organization ] ;
+    sh:property [ sh:path voc:rowCount ; sh:datatype xsd:integer ] .
+"""
+
+def load(*parts):
+    g = Graph()
+    for p in parts:
+        g.parse(data=PREFIXES + p, format="turtle")
+    return g
+
+def show(g, query):
+    for row in g.query(Q + query):
+        print(" | ".join(str(v) if v is not None else "-" for v in row))
+    print()
+
+data = load(DATA)
+print(len(data))     # 28</code></pre>
+
+    <h3>Finding problems with SPARQL</h3>
+<pre><code># per-team counts: the typo makes the commerce team show 2
+show(data, """SELECT ?teamName (COUNT(?ds) AS ?n) WHERE {
+  ?ds dcterms:publisher ?team . ?team foaf:name ?teamName .
+} GROUP BY ?teamName ORDER BY DESC(?n)""")
+
+# upstream, downstream
+show(data, "SELECT ?up WHERE { ex:churn-model-input prov:wasDerivedFrom+ ?up }")
+show(data, "SELECT ?down WHERE { ?down prov:wasDerivedFrom+ ex:payments }")
+
+# datasets without a title, row counts that aren't integers
+show(data, "SELECT ?ds WHERE { ?ds a dcat:Dataset FILTER NOT EXISTS { ?ds dcterms:title ?t } }")
+show(data, "SELECT ?ds ?rows WHERE { ?ds voc:rowCount ?rows FILTER(datatype(?rows) != xsd:integer) }")</code></pre>
+    <p>SPARQL finds two of the three problems directly. The typo, though, only shows up as an indirect symptom: "the team count looks off". To find problems one query at a time, you have to know in advance what to look for.</p>
+
+    <h3>Running the reasoner</h3>
+<pre><code>g = load(DATA, ONTO)
+before = len(g)
+owlrl.DeductiveClosure(owlrl.OWLRL_Semantics).expand(g)
+print(before, "→", len(g))
+
+print(g.query(Q + "ASK { ex:orders a voc:Asset }").askAnswer)            # True
+print(g.query(Q + "ASK { ex:comerce a foaf:Organization }").askAnswer)   # True: the typo became an organization
+show(g, "SELECT ?up WHERE { ex:churn-model-input voc:upstream ?up }")   # 4
+show(g, "SELECT ?d WHERE { ex:payments voc:downstream ?d }")            # 3
+
+# declare "only one owning team", then write two?
+g2 = load(DATA, ONTO, "voc:owner a owl:FunctionalProperty . ex:orders dcterms:publisher ex:finance .")
+owlrl.DeductiveClosure(owlrl.OWLRL_Semantics).expand(g2)
+print(g2.query(Q + "ASK { ex:commerce owl:sameAs ex:finance }").askAnswer)   # True: not an error but "same team"</code></pre>
+    <p>The triple count jumps after reasoning because, beyond our facts, baseline facts the standard defines (axioms, like "everything is a resource") are added too. The key results are the last two: the typo becomes an organization, and the rule violation becomes the odd conclusion "the two teams are the same". Write quality rules in OWL, and violations show up <strong>not as errors but as strange inferences</strong>.</p>
+
+    <h3>Validating with SHACL</h3>
+<pre><code>shapes = load(SHAPES)
+onto = load(ONTO)
+
+conforms, report, text = validate(data, shacl_graph=shapes)
+print(conforms)              # False
+show(report, """SELECT ?node ?path ?msg WHERE {
+  ?r a sh:ValidationResult ; sh:focusNode ?node ; sh:resultMessage ?msg .
+  OPTIONAL { ?r sh:resultPath ?path }
+}""")
+# 3 violations: churn-model-input has no title / users row count type / daily-sales publisher isn't an organization
+
+conforms2, report2, _ = validate(data, shacl_graph=shapes, ont_graph=onto, inference="rdfs")
+print(conforms2)             # False
+show(report2, "SELECT ?node WHERE { ?r a sh:ValidationResult ; sh:focusNode ?node }")
+# 2 violations: RDFS reasoning made ex:comerce an organization, so the typo violation vanished</code></pre>
+    <p>SHACL reports all three planted problems at once, without being asked to look for each. Yet with the same shapes, turning on RDFS reasoning before validation makes the typo violation disappear. When combining reasoning and validation, decide <strong>which reasoning is on during checks</strong>; with an <code>rdfs:range</code> like this one, validate without reasoning to catch typos.</p>
+
+    <h2>What to use when</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Technology</th><th>Purpose</th><th>World assumption</th><th>When rules are broken</th><th>Tools</th><th>Typical use</th></tr></thead>
+      <tbody>
+        <tr><td>RDFS</td><td>Class and property hierarchies, inference</td><td>Open</td><td>New triples are inferred</td><td>Nearly every RDF tool</td><td>Lightweight vocabulary definitions</td></tr>
+        <tr><td>OWL 2</td><td>Rich semantics, inference, finding contradictions</td><td>Open; different names may be the same</td><td>New facts or a contradiction</td><td>Protégé, HermiT, owlrl, GraphDB</td><td>Bio and medical ontologies, taxonomies</td></tr>
+        <tr><td>SHACL</td><td>Data validation</td><td>Closed</td><td>Violations in a report</td><td>pyshacl, Jena, RDF4J, TopBraid</td><td>Quality checks, data contracts between teams</td></tr>
+        <tr><td>ShEx</td><td>Data validation (shorter syntax)</td><td>Closed</td><td>Validation fails</td><td>PyShEx and others</td><td>Wikidata, medical data exchange</td></tr>
+      </tbody>
+    </table></div>
+    <p>Comparing query languages: SPARQL asks an RDF graph with triple patterns and follows paths with property paths. SQL asks tables with joins and follows paths with recursive queries, and Cypher and GQL for property graphs ask with patterns that look like arrow drawings. SPARQL differs in that even the way queries travel over HTTP is standardized, so you can query public endpoints like Wikidata directly.</p>
+    <p>How to choose: querying, lineage (where data comes from and goes) and impact analysis are SPARQL. Sharing meaning at the level of "A is a kind of B" or "this property means the same as that one" is enough with RDFS; if you need synonyms, inverses and transitive relations derived automatically, pick one OWL profile. Quality rules like "must exist" and "must be this type" go in SHACL, not OWL.</p>
+
+    <h2>Placing them in a metadata pipeline</h2>
+<pre><code>team sources (DBs, sheets, JSON)
+   → converters: Turtle per team, one named graph per team
+   → SHACL validation (CI stage): stop loading on violations, send the report to the team
+   → load into a triple store (Fuseki, GraphDB etc.)
+   → reasoning: precompute at load time, or leave it to the store's rule features
+   → SPARQL: lineage queries, impact analysis, catalog screens</code></pre>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Decision</th><th>Guideline</th></tr></thead>
+      <tbody>
+        <tr><td>Where to validate</td><td>In the CI stage before loading, so bad data never enters the graph. Keep shape files in Git and share them with teams like a contract</td></tr>
+        <tr><td>When to reason</td><td>Reasoning ahead at load time and storing results makes queries fast but needs recomputation when sources change. Applying rules at query time keeps storage small but slows queries. For a single transitive relation, property paths without reasoning are enough</td></tr>
+        <tr><td>Ontology scope</td><td>Start by adding a few of your own classes and properties on public vocabularies (DCAT, Dublin Core, PROV). The more rules, the harder inferences are to explain</td></tr>
+      </tbody>
+    </table></div>
+    <p>To practice SPARQL more, run queries directly at Wikidata's <code>https://query.wikidata.org/</code>. <code>SELECT ?x WHERE { ?x wdt:P31 wd:Q5 } LIMIT 5</code> returns five items that are an "instance of" (P31) "human" (Q5).</p>
+
+    <h2>Common mistakes</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Symptom</th><th>Cause</th><th>Fix</th></tr></thead>
+      <tbody>
+        <tr><td>A misspelled IRI silently becomes an "organization"</td><td>Mistaking <code>rdfs:range</code> and <code>rdfs:domain</code> for constraints</td><td>Put constraints in SHACL. range and domain are inference rules</td></tr>
+        <tr><td>A "single-valued" property has two values and the two things become the same</td><td>Open world assumption; different names aren't assumed different</td><td>Check counts with SHACL <code>sh:maxCount</code></td></tr>
+        <tr><td>Properties of unrelated things get mixed up</td><td>Using <code>owl:sameAs</code> because things are similar. sameAs shares every fact</td><td>Use <code>skos:exactMatch</code> or <code>skos:closeMatch</code> for weaker links</td></tr>
+        <tr><td>Some things silently drop out of results</td><td>A property that may be absent is written as a required pattern</td><td>Wrap optional properties in <code>OPTIONAL</code> and compare against a total count first</td></tr>
+        <tr><td>A property path query never finishes</td><td>Leaving both ends open, like <code>?a ex:p* ?b</code>, on a large graph</td><td>Fix a starting point, and precompute frequently used paths by reasoning ahead</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>Self-check</h2>
+    <details class="qa"><summary>Q. A dataset doesn't appear in a SPARQL result. What do you suspect first?</summary><p>Whether one of the patterns in WHERE doesn't match that dataset. If even one fails, the row disappears. Wrap properties that may be missing in OPTIONAL, and remove patterns one by one to find where it drops out.</p></details>
+    <details class="qa"><summary>Q. With <code>voc:owner rdfs:range foaf:Organization</code>, you set a person's IRI as owner. What does the reasoner do?</summary><p>It infers, without error, that the person is a <code>foaf:Organization</code>. For being both a person and an organization to be a contradiction, you'd have to state separately in OWL that the two classes can't overlap (<code>owl:disjointWith</code>).</p></details>
+    <details class="qa"><summary>Q. You wrote "every dataset must have a title" in OWL, yet a dataset without a title raises no error. Why?</summary><p>Because of the open world assumption. With no title triple, OWL concludes "it exists somewhere but is unknown". Requiredness checks belong to SHACL's closed-world <code>sh:minCount 1</code>.</p></details>
+    <details class="qa"><summary>Q. When is a property path better than TransitiveProperty reasoning for lineage queries?</summary><p>When you need just one transitive relation and the data changes often. A property path follows links only at query time without growing the data, so nothing has to be recomputed when the source changes.</p></details>
+    <details class="qa"><summary>Q. Same data and shapes, but turning on inference="rdfs" reduced the violations. How should you read that?</summary><p>Reasoning "filled in" the cause of the violation. In this post, range inference gave the misspelled IRI an organization type. Decide whether you're checking the original or the inferred data, and to catch input errors, validate without reasoning.</p></details>
+
+    <h2>Summary</h2>
+    <div class="summary"><ul>
+      <li>SPARQL matches triple patterns with variables against a graph. If even one pattern fails, the row disappears; paths are followed with property paths.</li>
+      <li>RDFS/OWL look like a schema but are inference rules, not constraints. range creates types, and two values on a single-valued property are inferred to be the same.</li>
+      <li>Underneath lie the open world assumption and the principle of not assuming different names mean different things.</li>
+      <li>Quality checks are done with closed-world SHACL, which returns an RDF report. Whether to reason before validating needs a separate decision.</li>
+      <li>Part 3 builds this graph from real data and connects it to an LLM.</li>
+    </ul></div>
+
+    <h3>Glossary</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Term</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>Triple pattern</td><td>A triple with variables. The unit SPARQL matches against a graph</td></tr>
+        <tr><td>Property path</td><td>SPARQL syntax for following predicates repeatedly, backwards or in sequence</td></tr>
+        <tr><td>Ontology</td><td>A bundle of rules about classes, properties and their relations, written in RDFS/OWL</td></tr>
+        <tr><td>Reasoning / validation</td><td>Adding triples by rules / reporting rule violations while leaving data unchanged</td></tr>
+        <tr><td>Open world / closed world</td><td>Unwritten means unknown (OWL) / unwritten means absent (SHACL, SQL)</td></tr>
+        <tr><td>rdf:type / rdfs:subClassOf</td><td>Relation between an individual and a class / between two classes</td></tr>
+        <tr><td>owl:sameAs / owl:equivalentClass</td><td>Two individuals are the same / two classes have the same members</td></tr>
+        <tr><td>Shape / validation report</td><td>A SHACL inspection rule / the RDF result listing violations</td></tr>
+        <tr><td>TBox / ABox</td><td>Statements about classes and properties (ontology) / statements about individuals (data)</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>References</h3>
+    <ul>
+      <li><a href="https://www.w3.org/TR/sparql11-query/">W3C: SPARQL 1.1 Query Language</a>, <a href="https://www.w3.org/TR/sparql11-update/">Update</a></li>
+      <li><a href="https://www.w3.org/TR/rdf11-schema/">W3C: RDF Schema 1.1</a></li>
+      <li><a href="https://www.w3.org/TR/owl2-primer/">W3C: OWL 2 Primer</a>, <a href="https://www.w3.org/TR/owl2-profiles/">OWL 2 Profiles</a></li>
+      <li><a href="https://www.w3.org/TR/shacl/">W3C: Shapes Constraint Language (SHACL)</a></li>
+      <li><a href="https://github.com/RDFLib/pySHACL">pySHACL</a>, <a href="https://github.com/RDFLib/OWL-RL">OWL-RL (owlrl)</a></li>
+    </ul>
+
+    <nav class="series-pager" aria-label="Previous and next part">
+      <a href="../rdf-turtle/"><span>← Part 1</span>Data model and serialization</a>
+      <a class="next" href="../rdf-knowledge-graph-llm/"><span>Part 3 →</span>Knowledge graphs and LLMs</a>
+    </nav>
+  </main>
+  <footer class="site-footer">naelog · dev</footer>
+  <script src="../../../assets/edit.js"></script>
+</body>
+</html>

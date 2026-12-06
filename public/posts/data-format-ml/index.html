@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>학습 데이터는 왜 Parquet만으로 부족할까: 벡터화 실행부터 Lance, WebDataset까지 · naelog</title>
+  <meta name="description" content="Parquet과 Arrow는 많은 행을 훑는 분석에 맞춰져 있고, 벡터화 실행 엔진이 그 장점을 끝까지 살립니다. 그런데 모델 학습은 데이터를 섞어서 하나씩 읽습니다. 이 차이에서 WebDataset, Arrow 메모리 맵, Lance 같은 ML 데이터 포맷이 나왔습니다." />
+  <!-- 홈 목록에 쓰이는 정보 -->
+  <meta name="post:log" content="dev" />
+  <meta name="post:date" content="2026-12-06" />
+  <meta name="post:series" content="데이터 포맷" />
+  <meta name="post:part" content="3" />
+  <meta name="post:category" content="Data" />
+  <meta name="post:tags" content="Lance, WebDataset, 벡터화 실행, 학습 데이터" />
+  <link rel="stylesheet" href="../../assets/naedevlog.css" />
+  <link rel="alternate" hreflang="en" href="../../en/posts/data-format-ml/" />
+  <script src="../../assets/site.js"></script>
+  <style>
+    /* 설명이 긴 표는 칸 안에서 줄바꿈한다 */
+    .table-wrap td:not(.num) { white-space: normal; min-width: 7em; }
+    .table-wrap th { white-space: nowrap; }
+    /* 셀프 체크: 답은 접어 둔다 */
+    details.qa { border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px; margin: 0 0 12px; }
+    details.qa summary { cursor: pointer; font-weight: 600; color: var(--text); }
+    details.qa[open] summary { margin-bottom: 10px; }
+    details.qa p { margin: 0; color: var(--sub); }
+  </style>
+</head>
+<body>
+  <header class="site-header"><div class="inner">
+    <a class="logo" href="../../">naelog</a>
+    <nav class="nav">
+      <a href="../../dev/" aria-current="page">dev</a>
+      <a href="../../book/">book</a>
+      <a href="../../scrap/">scrap</a>
+    </nav>
+  </div></header>
+
+  <main class="wrap">
+    <div class="category">데이터 포맷 · 3편</div>
+    <h1>학습 데이터는 왜 Parquet만으로 부족할까: 벡터화 실행부터 Lance, WebDataset까지</h1>
+    <p class="lead">Parquet과 Arrow는 "많은 행을 훑는" 분석에 맞춰 설계됐습니다. 그런데 모델 학습은 데이터를 섞어서 하나씩 꺼내 읽습니다. 읽는 방식이 다르면 맞는 포맷도 달라집니다.</p>
+    <div class="post-meta">
+      <span>2026.12.06</span><span class="dot"></span><span>15분</span>
+      <span class="tag">Lance</span><span class="tag">WebDataset</span><span class="tag">벡터화 실행</span><span class="tag">학습 데이터</span>
+    </div>
+
+    <nav class="series" aria-label="데이터 포맷 시리즈">
+      <div class="series-label">데이터 포맷 학습 노트 · 3편</div>
+      <a href="../data-format-parquet/"><span>1편</span>CSV에서 Parquet까지<small>Parquet은 왜 CSV보다 빠를까</small></a>
+      <a href="../data-format-arrow-iceberg/"><span>2편</span>Arrow와 테이블 포맷<small>메모리 위의 열, 파일 위의 테이블</small></a>
+      <a href="../data-format-ml/" aria-current="page"><span>3편 · 지금 읽는 중</span>학습 데이터 포맷<small>학습 데이터는 왜 Parquet만으로 부족할까</small></a>
+    </nav>
+
+    <p><strong>1, 2편:</strong> Parquet은 열별로 모아 압축해 두고 필요한 열과 row group만 읽습니다. Arrow는 그 데이터를 메모리에 풀어 둔 표준 모양이고, Iceberg와 Delta Lake는 파일 여러 개를 하나의 테이블로 묶습니다.</p>
+    <p>여기까지는 전부 <strong>분석</strong> 이야기였습니다. 이번 편은 먼저 열 포맷이 분석에서 빠른 마지막 이유인 <strong>벡터화 실행</strong>을 짚고, 같은 데이터를 <strong>모델 학습</strong>에 쓰려고 할 때 무엇이 어긋나는지 봅니다.</p>
+
+    <h2>같은 데이터, 세 가지 읽기</h2>
+    <p>이미지 1,000만 장과 캡션, 임베딩 벡터가 있는 데이터셋을 생각해 봅시다. 이 데이터를 쓰는 방식은 크게 세 가지입니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>하는 일</th><th>읽는 방식</th><th>예</th></tr></thead>
+      <tbody>
+        <tr><td>분석</td><td>몇 개 열을 <strong>처음부터 끝까지 훑기</strong></td><td>"캡션 길이 평균", "출처별 이미지 수"</td></tr>
+        <tr><td>모델 학습</td><td>모든 열을 <strong>섞인 순서로 한 샘플씩</strong>, 그것을 여러 번(epoch) 반복</td><td>매 epoch마다 1,000만 장을 무작위 순서로 GPU에 공급</td></tr>
+        <tr><td>벡터 검색</td><td>질문과 <strong>가까운 몇 개만</strong> 골라 읽기</td><td>"이 이미지와 비슷한 사진 10장"</td></tr>
+      </tbody>
+    </table></div>
+    <p>Parquet은 첫째 줄에 최적화돼 있습니다. 둘째와 셋째는 정반대에 가까운 요구입니다. 하나씩 보겠습니다.</p>
+
+    <h2>훑기가 빠른 마지막 이유: 벡터화 실행</h2>
+    <p>1편에서 열 포맷이 빠른 이유로 "필요한 열만 읽기"와 "압축"을 봤습니다. 하나가 더 있습니다. 데이터를 읽은 다음 <strong>계산하는 방식</strong>입니다.</p>
+    <p>전통적인 데이터베이스는 쿼리를 "필터 → 집계" 같은 연산자들의 사슬로 만들고, <strong>행 하나씩</strong> 사슬을 통과시켰습니다. 1990년대에 정리된 이 방식을 Volcano 모델이라고 부릅니다. 이해하기 쉽고 어떤 쿼리든 조립할 수 있지만, 행 하나마다 함수 호출과 타입 확인이 반복됩니다. 1억 행이면 그 부가 비용도 1억 번입니다.</p>
+    <p><strong>벡터화 실행</strong>은 연산자 사이로 행 하나 대신 <strong>값 수천 개짜리 열 묶음</strong>을 넘깁니다. 2005년 MonetDB/X100 연구에서 나온 방식이고, 지금은 DuckDB(한 번에 2,048개), ClickHouse, Velox(Meta), DataFusion(Arrow 프로젝트), Polars, Databricks Photon 같은 분석 엔진 대부분이 이렇게 동작합니다.</p>
+<pre><code># 행 하나씩 (Volcano)                      # 벡터화
+for row in rows:                           for batch in batches:              # 2,048개씩
+    if row.status == 500:                      mask = batch.status == 500     # 한 번에 비교
+        total += row.latency                   total += batch.latency[mask].sum()</code></pre>
+    <p>둘의 결과는 같지만 비용 구조가 다릅니다. 벡터화 쪽은 함수 호출과 분기가 묶음당 한 번으로 줄고, 안쪽 반복문은 같은 타입 값이 연속으로 놓인 배열을 도는 단순한 반복이 됩니다. CPU는 이런 반복을 가장 잘합니다. 캐시에 데이터가 연달아 올라오고, 값 여러 개를 명령 하나로 처리하는 SIMD를 쓸 수 있습니다.</p>
+    <p>여기서 시리즈 전체가 한 줄로 이어집니다. 디스크에는 열별로 모여 있고(Parquet), 메모리에도 열별로 풀려 있고(Arrow), 엔진도 열 묶음 단위로 계산합니다(벡터화). <strong>처음부터 끝까지 "열 덩어리"라는 같은 모양</strong>이라서 중간에 행으로 바꾸는 비용이 없습니다. pandas가 파이썬 반복문보다 훨씬 빠른 것도 같은 원리입니다.</p>
+    <div class="callout info"><span class="label">이 설계가 전제하는 것</span><p>벡터화 실행은 "많은 행을 한꺼번에 처리한다"는 전제 위에서 빛납니다. 행 하나를 콕 집어 읽는 일에는 이득이 거의 없습니다. 묶음을 만드는 비용만 남습니다. 이 전제가 학습에서 깨집니다.</p></div>
+
+    <h2>학습은 섞어서 하나씩 읽습니다</h2>
+    <p>모델 학습에서는 데이터를 <strong>매 epoch마다 다른 순서로 섞어서</strong> 읽어야 합니다. 같은 순서로 보면 모델이 순서 자체에 맞춰 버리거나, 비슷한 샘플이 몰린 구간에서 학습이 한쪽으로 쏠리기 때문입니다. PyTorch의 <code>DataLoader(shuffle=True)</code>가 하는 일이 바로 이것입니다. 매 epoch 인덱스를 섞고, 그 순서대로 <code>dataset[i]</code>를 하나씩 꺼냅니다.</p>
+    <p>Parquet에서 "37,512번째 행 하나"를 꺼내면 무슨 일이 생길까요.</p>
+    <figure class="figure">
+      <svg viewBox="0 0 700 178" role="img" aria-label="분석은 page를 처음부터 끝까지 읽고, 학습은 행 하나를 위해 page 전체를 읽고 푼다" font-family="Pretendard Variable, Pretendard, sans-serif">
+        <!-- 강조 #3182f6 / 보조 #90c2ff / 회색 #b0b8c1 / 박스 fill #fff stroke #e5e8eb / 글씨 #191f28 #4e5968 #8b95a1 -->
+        <text x="20" y="22" fill="#191f28" font-size="13" font-weight="700">분석: 열 덩어리의 page를 처음부터 끝까지</text>
+        <g fill="#90c2ff">
+          <rect x="20" y="32" width="62" height="30" rx="4"/><rect x="86" y="32" width="62" height="30" rx="4"/><rect x="152" y="32" width="62" height="30" rx="4"/><rect x="218" y="32" width="62" height="30" rx="4"/><rect x="284" y="32" width="62" height="30" rx="4"/>
+          <rect x="350" y="32" width="62" height="30" rx="4"/><rect x="416" y="32" width="62" height="30" rx="4"/><rect x="482" y="32" width="62" height="30" rx="4"/><rect x="548" y="32" width="62" height="30" rx="4"/><rect x="614" y="32" width="62" height="30" rx="4"/>
+        </g>
+        <text x="20" y="84" fill="#4e5968" font-size="12">읽은 것을 전부 씀. 낭비 없음</text>
+
+        <text x="20" y="114" fill="#191f28" font-size="13" font-weight="700">학습: 무작위 행 두 개</text>
+        <g fill="#fff" stroke="#e5e8eb">
+          <rect x="20" y="124" width="62" height="30" rx="4"/><rect x="86" y="124" width="62" height="30" rx="4"/><rect x="152" y="124" width="62" height="30" rx="4"/><rect x="284" y="124" width="62" height="30" rx="4"/>
+          <rect x="350" y="124" width="62" height="30" rx="4"/><rect x="416" y="124" width="62" height="30" rx="4"/><rect x="548" y="124" width="62" height="30" rx="4"/><rect x="614" y="124" width="62" height="30" rx="4"/>
+        </g>
+        <rect x="218" y="124" width="62" height="30" rx="4" fill="#3182f6"/>
+        <rect x="482" y="124" width="62" height="30" rx="4" fill="#3182f6"/>
+        <rect x="246" y="124" width="4" height="30" fill="#fff"/>
+        <rect x="506" y="124" width="4" height="30" fill="#fff"/>
+        <text x="20" y="174" fill="#4e5968" font-size="12">흰 줄(행 하나)을 꺼내려고 파란 page 전체를 읽고, 압축을 풀고, 디코딩합니다.</text>
+      </svg>
+      <figcaption>Parquet의 가장 작은 읽기 단위는 행이 아니라 page입니다. 무작위로 하나씩 읽으면 대부분을 버립니다.</figcaption>
+    </figure>
+    <p>footer에서 해당 row group을 찾고, 필요한 열마다 그 행이 든 page(보통 1MiB 안팎)를 통째로 읽어 압축을 풀고 디코딩한 뒤, 행 하나만 쓰고 나머지는 버립니다. 열이 다섯 개면 이 일을 다섯 번 합니다. 사전 인코딩이 걸린 열은 사전 page도 읽어야 합니다. 읽은 양에 비해 쓴 양이 아주 적은 이 현상을 <strong>읽기 증폭</strong>이라고 합니다. S3 위라면 page마다 네트워크 왕복까지 붙습니다.</p>
+    <p>이미지나 오디오처럼 <strong>큰 바이너리</strong>가 열에 들어가면 문제가 더 커집니다. 이미지 하나가 수백 KiB면 page 하나에 몇 장 안 들어가고, row group 하나가 수 GiB가 되어 메모리를 크게 잡아먹습니다. Parquet은 작은 값이 많이 모인 열에 맞춰진 포맷이라 이런 데이터에는 잘 맞지 않습니다.</p>
+    <p>그 결과는 GPU에서 나타납니다. GPU는 다음 배치가 오기를 기다리며 놀고, 비싼 장비의 사용률이 데이터 로딩 속도에 묶입니다. 그래서 학습용 데이터에는 다른 해법들이 나왔습니다.</p>
+
+    <h2>세 가지 해법</h2>
+    <h3>무작위를 포기하고 흘려 읽기: WebDataset</h3>
+    <p>가장 단순한 발상은 무작위 접근 자체를 하지 않는 것입니다. <strong>WebDataset</strong>은 샘플들을 평범한 tar 파일 여러 개(shard)로 묶습니다. tar 안에서는 같은 이름의 파일들이 한 샘플입니다.</p>
+<pre><code>shard-000000.tar
+  00000000.jpg   00000000.txt   00000000.npy     ← 샘플 하나
+  00000001.jpg   00000001.txt   00000001.npy
+  ...
+shard-000001.tar
+  ...</code></pre>
+    <p>학습할 때는 <strong>shard의 순서를 섞고</strong>, 각 shard를 처음부터 끝까지 순서대로 흘려 읽으면서, 메모리의 버퍼(예: 1,000개)에 모아 <strong>그 안에서 한 번 더 섞어</strong> 꺼냅니다. 완전한 무작위는 아니지만 학습에는 대개 충분하고, 모든 읽기가 큰 순차 읽기라 S3나 HTTP에서 그대로 스트리밍할 수 있습니다. 대규모 이미지-텍스트 학습에서 널리 쓰였고, TensorFlow의 TFRecord, MosaicML의 MDS(StreamingDataset)도 같은 계열입니다.</p>
+    <p>대신 "37,512번 샘플만"은 꺼낼 수 없고, 열 하나만 골라 읽을 수도 없고, 샘플 하나를 고치려면 shard를 다시 써야 합니다. 학습 전용 출력물이라고 생각하는 편이 맞습니다.</p>
+
+    <h3>메모리 맵으로 바로 집기: Arrow 파일</h3>
+    <p>2편의 Arrow IPC 파일은 압축하지 않으면 메모리 배치 그대로 디스크에 있습니다. 메모리 맵으로 열면 i번째 행의 위치를 계산으로 바로 알 수 있어서, 무작위 접근이 배열 인덱싱과 거의 같아집니다. Hugging Face의 <code>datasets</code> 라이브러리가 이 방식으로 데이터를 디스크에 캐시하고 메모리 맵으로 엽니다. 그래서 메모리보다 큰 데이터셋도 <code>dataset[37512]</code>로 바로 집을 수 있습니다.</p>
+    <p>대가는 크기입니다. 압축하지 않으므로 Parquet보다 디스크를 훨씬 많이 쓰고, 로컬 디스크에서 가장 잘 동작합니다. 그래서 흔히 Parquet으로 받아서 학습 머신의 로컬 디스크에 Arrow로 풀어 두고 씁니다.</p>
+
+    <h3>무작위 접근까지 되는 열 포맷: Lance</h3>
+    <p><strong>Lance</strong>는 "Parquet처럼 열 기반이면서 무작위 접근도 빠른" 포맷을 목표로 2022년쯤 LanceDB 팀이 만들었습니다. 핵심 차이는 이렇습니다.</p>
+    <ul>
+      <li><strong>row group이 없습니다.</strong> 행 하나를 꺼낼 때 큰 page 전체를 풀지 않도록 인코딩과 배치를 설계해서, 몇 번의 작은 읽기로 행에 도달합니다.</li>
+      <li><strong>큰 바이너리를 따로 다룹니다.</strong> 이미지 같은 큰 값이 작은 열들의 읽기를 방해하지 않습니다.</li>
+      <li><strong>벡터 인덱스가 들어 있습니다.</strong> 임베딩 열에 IVF-PQ 같은 근사 최근접 이웃 인덱스를 만들어, 별도 벡터 DB 없이 "가까운 k개"를 찾습니다.</li>
+      <li><strong>버전이 있습니다.</strong> 2편의 테이블 포맷처럼 쓰기마다 새 버전이 생기고 과거 버전을 읽을 수 있습니다.</li>
+      <li><strong>Arrow와 바로 오갑니다.</strong> 읽으면 Arrow 테이블이 나오고 DuckDB, pandas, Polars로 넘어갑니다.</li>
+    </ul>
+    <p>Lance 측은 무작위 접근에서 Parquet보다 수십~수백 배 빠르다는 벤치마크를 내놓고 있습니다. 직접 쟀던 값이 아니고 데이터 모양에 따라 크게 달라지므로, 아래 실습처럼 자기 데이터로 확인하는 것이 좋습니다. 생태계는 Parquet보다 훨씬 작고 포맷도 아직 빠르게 바뀌는 중이라, 장기 보관용 원본은 여전히 Parquet에 두는 곳이 많습니다.</p>
+
+    <h2>직접 비교해 보기</h2>
+    <p>Python 3.9 이상 기준입니다. 숫자는 머신마다 다르니 여기에 적지 않았습니다. 직접 돌려서 자릿수 차이를 보세요.</p>
+<pre><code>pip install pyarrow numpy pylance webdataset</code></pre>
+    <p>먼저 벡터화의 효과입니다. 같은 합계를 파이썬 반복문과 Arrow 계산 함수로 구합니다.</p>
+<pre><code>import time
+import numpy as np
+import pyarrow as pa
+import pyarrow.compute as pc
+
+vals = pa.array(np.random.default_rng(0).integers(0, 1000, 5_000_000))
+py = vals.to_pylist()
+
+t = time.perf_counter(); s = 0
+for v in py:
+    s += v
+print("행 하나씩", round(time.perf_counter() - t, 3), "초")
+
+t = time.perf_counter(); pc.sum(vals)
+print("벡터화  ", round(time.perf_counter() - t, 3), "초")</code></pre>
+    <p>다음은 무작위 접근입니다. 임베딩이 달린 샘플 10만 개를 Parquet과 Lance로 저장하고, 무작위 256개를 꺼내는 시간을 잽니다.</p>
+<pre><code>import lance
+import pyarrow.dataset as pads
+import pyarrow.parquet as pq
+
+rng = np.random.default_rng(0)
+n, dim = 100_000, 128
+emb = rng.standard_normal((n, dim), dtype=np.float32)
+
+table = pa.table({
+    "id":      pa.array(np.arange(n)),
+    "caption": pa.array([f"sample {i}" for i in range(n)]),
+    "vector":  pa.FixedSizeListArray.from_arrays(pa.array(emb.ravel()), dim),
+})
+pq.write_table(table, "samples.parquet", row_group_size=20_000)
+lance.write_dataset(table, "samples.lance", mode="overwrite")
+
+idx = rng.choice(n, 256, replace=False).tolist()
+for name, ds in [("parquet", pads.dataset("samples.parquet")), ("lance", lance.dataset("samples.lance"))]:
+    t = time.perf_counter(); ds.take(idx)
+    print(name, round(time.perf_counter() - t, 4), "초")</code></pre>
+    <p>Lance로 벡터 검색과 버전도 봅니다.</p>
+<pre><code>ds = lance.dataset("samples.lance")
+hits = ds.to_table(nearest={"column": "vector", "q": emb[42], "k": 5})
+print(hits.column("id"))                    # 첫 번째가 42 (자기 자신)
+
+ds.create_index("vector", index_type="IVF_PQ", num_partitions=64, num_sub_vectors=16)   # 근사 검색 인덱스
+
+lance.write_dataset(table.slice(0, 10), "samples.lance", mode="append")
+ds = lance.dataset("samples.lance")
+print(ds.version, ds.count_rows())                                 # 새 버전, 100,010행
+print(lance.dataset("samples.lance", version=1).count_rows())      # 첫 버전, 100,000행</code></pre>
+    <p>마지막으로 같은 데이터를 WebDataset shard로 쓰고, 섞어서 흘려 읽습니다.</p>
+<pre><code>import webdataset as wds
+
+with wds.ShardWriter("shard-%06d.tar", maxcount=10_000) as sink:   # shard당 1만 샘플, 10개
+    for i in range(n):
+        sink.write({"__key__": f"{i:08d}", "txt": f"sample {i}", "npy": emb[i]})
+
+stream = (wds.WebDataset("shard-{000000..000009}.tar", shardshuffle=True)   # shard 순서 섞기
+          .shuffle(1000)                                                    # 버퍼 안에서 한 번 더
+          .decode())
+for k, sample in enumerate(stream):
+    print(sample["__key__"], sample["txt"], sample["npy"].shape)
+    if k == 4:
+        break</code></pre>
+    <p class="caption"><code>pylance</code>와 <code>webdataset</code>는 버전마다 인자 이름이 조금씩 바뀝니다. 오류가 나면 설치된 버전의 문서를 확인하세요.</p>
+
+    <h2>무엇을 고를까</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>포맷</th><th>무작위 접근</th><th>열만 골라 읽기</th><th>큰 바이너리</th><th>벡터 검색</th><th>잘 맞는 곳</th></tr></thead>
+      <tbody>
+        <tr><td>Parquet</td><td>느림 (page 단위)</td><td>강함</td><td>약함</td><td>없음</td><td>분석, 장기 보관 원본</td></tr>
+        <tr><td>WebDataset, TFRecord, MDS</td><td>없음 (순차 + 버퍼 섞기)</td><td>없음</td><td>강함</td><td>없음</td><td>이미지, 오디오 대규모 학습 스트리밍</td></tr>
+        <tr><td>Arrow 파일 (HF datasets)</td><td>빠름 (메모리 맵)</td><td>가능</td><td>보통</td><td>없음</td><td>로컬 디스크의 텍스트, 표 데이터 학습</td></tr>
+        <tr><td>Lance</td><td>빠름</td><td>강함</td><td>강함</td><td>내장</td><td>임베딩이 있는 멀티모달 데이터, 탐색과 학습을 같이</td></tr>
+      </tbody>
+    </table></div>
+    <p>실무에서는 하나만 고르기보다 <strong>단계마다 다른 포맷</strong>을 쓰는 경우가 많습니다.</p>
+<pre><code>수집 원본          Parquet (Iceberg/Delta 테이블)    ← 정제, 필터링, 통계는 여기서 SQL로
+   → 학습용 출력     WebDataset shard 또는 Lance        ← 학습 직전에 한 번 변환
+   → 임베딩          Lance 또는 벡터 DB                 ← 비슷한 샘플 찾기, 중복 제거</code></pre>
+    <p>정할 것은 이렇습니다. shard는 너무 작으면 파일 여는 비용이, 너무 크면 섞임 정도와 재시작 단위가 나빠지므로 수백 MiB 안팎에서 시작합니다(경험칙). 섞기 버퍼는 클수록 무작위에 가깝지만 메모리를 씁니다. 그리고 <strong>어떤 버전의 데이터로 학습했는지</strong>를 남겨야 결과를 재현할 수 있습니다. Iceberg 스냅샷 ID나 Lance 버전 번호를 학습 설정에 같이 기록하면 됩니다.</p>
+
+    <h2>자주 하는 실수</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>증상</th><th>원인</th><th>해결</th></tr></thead>
+      <tbody>
+        <tr><td>GPU 사용률이 30%대에서 안 오름</td><td>Parquet을 <code>dataset[i]</code>로 하나씩 읽어 데이터 로딩이 병목</td><td>학습용 포맷으로 변환하거나 row group 단위로 읽고 버퍼에서 섞기. DataLoader 워커 수와 prefetch 늘리기</td></tr>
+        <tr><td>학습 손실이 epoch 안에서 계단처럼 출렁임</td><td>shard 하나에 한 종류의 데이터만 몰려 있고 섞기 버퍼가 작음</td><td>shard를 만들 때 미리 한 번 섞기, 버퍼 키우기</td></tr>
+        <tr><td>이미지를 Parquet 열에 넣었더니 메모리 부족</td><td>row group 하나가 수 GiB</td><td>row group을 작게, 또는 이미지는 WebDataset이나 Lance로</td></tr>
+        <tr><td>같은 설정인데 다시 학습하면 결과가 다름</td><td>학습 사이에 데이터가 바뀜. 어떤 데이터였는지 기록 없음</td><td>데이터 버전(스냅샷 ID, Lance 버전)을 학습 설정에 같이 저장</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>셀프 체크</h2>
+    <details class="qa"><summary>Q. 벡터화 실행이 행 하나씩 처리하는 것보다 빠른 이유는?</summary><p>함수 호출과 분기 같은 부가 비용이 행마다가 아니라 수천 개 묶음마다 한 번만 들고, 안쪽 반복이 같은 타입 값의 연속 배열을 도는 단순한 반복이 되어 CPU 캐시와 SIMD를 쓸 수 있기 때문입니다.</p></details>
+    <details class="qa"><summary>Q. Parquet에서 무작위 행 하나를 읽는 것이 비싼 이유는?</summary><p>가장 작은 읽기 단위가 page라서, 행 하나를 위해 필요한 열마다 page 전체를 읽고 압축을 풀고 디코딩해야 합니다. 읽은 것의 대부분을 버리는 읽기 증폭이 생깁니다.</p></details>
+    <details class="qa"><summary>Q. WebDataset은 무작위 접근 없이 어떻게 데이터를 섞나?</summary><p>shard 순서를 섞고, 각 shard는 순서대로 읽으면서 메모리 버퍼에 모아 그 안에서 한 번 더 섞습니다. 완전한 무작위는 아니지만 대부분의 학습에 충분하고, 읽기는 모두 순차라 빠릅니다.</p></details>
+    <details class="qa"><summary>Q. 원본을 Lance로만 두지 않고 Parquet에도 두는 이유는?</summary><p>Parquet은 거의 모든 분석 엔진과 클라우드 서비스가 읽고 포맷이 안정적이어서 장기 보관과 분석에 유리합니다. Lance는 무작위 접근과 벡터 검색에 강하지만 생태계가 작고 아직 빠르게 바뀝니다.</p></details>
+
+    <h2>정리</h2>
+    <div class="summary"><ul>
+      <li>열 포맷은 저장(Parquet), 메모리(Arrow), 계산(벡터화 실행)까지 "열 묶음"이라는 같은 모양이라 많은 행을 훑는 분석에서 빠릅니다.</li>
+      <li>학습은 데이터를 섞어서 하나씩 읽습니다. Parquet은 page 단위로 읽어서 이런 읽기에 읽기 증폭이 크고, 큰 바이너리에도 약합니다.</li>
+      <li>해법은 세 갈래입니다. 순차로 흘려 읽고 버퍼에서 섞기(WebDataset), 메모리 맵으로 바로 집기(Arrow 파일), 무작위 접근과 벡터 검색을 갖춘 열 포맷(Lance).</li>
+      <li>보통은 원본은 Parquet 테이블에 두고, 학습 직전에 학습용 포맷으로 바꾸고, 학습에 쓴 데이터 버전을 기록합니다.</li>
+    </ul></div>
+
+    <h3>참고 자료</h3>
+    <ul>
+      <li><a href="https://www.cidrdb.org/cidr2005/papers/P19.pdf">Boncz et al., MonetDB/X100: Hyper-Pipelining Query Execution (CIDR 2005)</a></li>
+      <li><a href="https://duckdb.org/why_duckdb">DuckDB: Why DuckDB</a></li>
+      <li><a href="https://github.com/webdataset/webdataset">WebDataset</a></li>
+      <li><a href="https://huggingface.co/docs/datasets/about_arrow">Hugging Face Datasets: Arrow를 쓰는 이유</a></li>
+      <li><a href="https://lancedb.github.io/lance/">Lance 문서</a></li>
+      <li><a href="https://docs.pytorch.org/docs/stable/data.html">PyTorch: torch.utils.data</a></li>
+    </ul>
+
+    <nav class="series-pager" aria-label="이전·다음 편">
+      <a href="../data-format-arrow-iceberg/"><span>← 이전 2편</span>Arrow와 테이블 포맷</a>
+    </nav>
+  </main>
+  <footer class="site-footer">naelog · dev</footer>
+  <script src="../../assets/edit.js"></script>
+</body>
+</html>
