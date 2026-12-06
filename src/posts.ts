@@ -6,7 +6,7 @@ import { DEFAULT_LOG, LOGS, logOf } from './logs';
 
 export interface PostInfo {
   slug: string; lang: 'ko' | 'en'; log: string; title: string; description: string; series: string; part: number;
-  date: string; category: string; tags: string[]; draft: boolean;
+  date: string; time: string; category: string; tags: string[]; draft: boolean;
 }
 
 const decode = (s: string) =>
@@ -33,6 +33,8 @@ export function getPosts(lang: 'ko' | 'en' = 'ko'): PostInfo[] {
         title,
         description: meta(html, 'description'),
         date: meta(html, 'post:date'),
+        // 같은 날짜 안의 순서를 정할 때만 쓰는 선택 값(HH:MM). 없으면 빈 값
+        time: meta(html, 'post:time'),
         category: meta(html, 'post:category') || '기타',
         // 태그는 쉼표로 나눈다. 태그 안의 쉼표는 \, 로 쓴다 (예: Peau noire\, masques blancs)
         tags: meta(html, 'post:tags').split(/(?<!\\),/).map((t) => t.replace(/\\,/g, ',').trim()).filter(Boolean),
@@ -47,16 +49,25 @@ export function getPosts(lang: 'ko' | 'en' = 'ko'): PostInfo[] {
 }
 
 // 최신 글이 위, 오래된 글이 아래. 같은 날짜의 시리즈 글은 시리즈끼리 모으고 뒤 편이 위로 온다(1편이 맨 아래).
-// 같은 날짜에 시리즈가 여럿이면 1편 slug의 알파벳이 뒤인 시리즈를 나중에 쓴 것으로 보고 위에 둔다.
+// 같은 날짜에 시리즈가 여럿이면 post:time이 늦은 시리즈가 위, 시각이 같거나 없으면 1편 slug의 알파벳이 뒤인 시리즈가 위.
 export function sortPosts(list: PostInfo[]): PostInfo[] {
   const first = new Map<string, string>();
+  const latest = new Map<string, string>();
   for (const p of list) {
     if (!p.series) continue;
     const k = `${p.date}|${p.series}`;
     if (!first.has(k) || p.slug < first.get(k)!) first.set(k, p.slug);
+    if (!latest.has(k) || p.time > latest.get(k)!) latest.set(k, p.time);
   }
-  const group = (p: PostInfo) => (p.series ? first.get(`${p.date}|${p.series}`)! : p.slug);
-  return [...list].sort((a, b) => b.date.localeCompare(a.date) || Number(!!b.series) - Number(!!a.series) || group(b).localeCompare(group(a)) || b.part - a.part);
+  const key = (p: PostInfo) => `${p.date}|${p.series}`;
+  const group = (p: PostInfo) => (p.series ? first.get(key(p))! : p.slug);
+  const time = (p: PostInfo) => (p.series ? latest.get(key(p))! : p.time);
+  return [...list].sort((a, b) =>
+    b.date.localeCompare(a.date) ||
+    Number(!!b.series) - Number(!!a.series) ||
+    time(b).localeCompare(time(a)) ||
+    group(b).localeCompare(group(a)) ||
+    b.part - a.part);
 }
 
 // 목록 화면에 보일 글. 영어 목록은 영어판이 있는 로그(dev)는 영어 글, 나머지는 한국어 글을 보여 준다.

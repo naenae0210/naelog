@@ -28,6 +28,7 @@ Astro 정적 사이트이고 GitHub Pages로 배포한다. 저장소는 `naenae0
    - `post:category`: dev는 주제 `AI Infra`, `OS`, `Network`, `Data` 중 하나(Data는 DB, 벡터 DB, 스토리지처럼 데이터를 저장하고 꺼내는 시스템). 한국어판과 영어판에 같은 영어 이름을 쓴다. 넷에 맞지 않는 글이 생기면 새 주제를 정하고 여기에 더한다. book은 저자, scrap은 매체.
    - `post:tags`: 쉼표로 나눈다. 태그 안에 쉼표가 있으면 `\,`로 쓴다 (예: `Peau noire\, masques blancs`).
    - `post:date`: YYYY-MM-DD. 이 날짜 순으로 홈에 정렬된다.
+   - `post:time`(선택): HH:MM. 같은 날짜에 쓴 글끼리 순서를 정할 때만 쓴다. 늦은 시각이 위로 온다.
    - 아직 공개하지 않을 글은 `post:draft`를 `true`로 둔다.
 3. 본문을 쓰고 필요 없는 컴포넌트는 지운다.
 4. dev 글이면 영어판도 만든다(아래 영어판 규칙).

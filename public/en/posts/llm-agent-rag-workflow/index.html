@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Giving agents knowledge and state: RAG and workflows, LangGraph and Rig · naelog</title>
+  <meta name="description" content="RAG puts documents the model doesn't know into the request through embeddings and vector search; workflows handle long jobs one loop can't, with state, checkpoints and human approval. We compare how LangChain, LangGraph and Rig solve each." />
+  <!-- 홈 목록에 쓰이는 정보 -->
+  <meta name="post:log" content="dev" />
+  <meta name="post:date" content="2026-12-06" />
+  <meta name="post:time" content="18:00" />
+  <meta name="post:series" content="LLM Agents" />
+  <meta name="post:part" content="2" />
+  <meta name="post:category" content="AI Infra" />
+  <meta name="post:tags" content="RAG, Embeddings, LangGraph, Rig, Workflows" />
+  <link rel="stylesheet" href="../../../assets/naedevlog.css" />
+  <link rel="alternate" hreflang="ko" href="../../../posts/llm-agent-rag-workflow/" />
+  <script src="../../../assets/site.js"></script>
+  <style>
+    /* 설명이 긴 표는 칸 안에서 줄바꿈한다 */
+    .table-wrap td:not(.num) { white-space: normal; min-width: 7em; }
+    .table-wrap th { white-space: nowrap; }
+    /* 셀프 체크: 답은 접어 둔다 */
+    details.qa { border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px; margin: 0 0 12px; }
+    details.qa summary { cursor: pointer; font-weight: 600; color: var(--text); }
+    details.qa[open] summary { margin-bottom: 10px; }
+    details.qa p { margin: 0; color: var(--sub); }
+  </style>
+</head>
+<body>
+  <header class="site-header"><div class="inner">
+    <a class="logo" href="../../">naelog</a>
+    <nav class="nav">
+      <a href="../../dev/" aria-current="page">dev</a>
+      <a href="../../book/">book</a>
+      <a href="../../scrap/">scrap</a>
+    </nav>
+  </div></header>
+
+  <main class="wrap">
+    <div class="category">LLM Agents · Part 2</div>
+    <h1>Giving agents knowledge and state: RAG and workflows, LangGraph and Rig</h1>
+    <p class="lead">The loop from part 1 falls short in two ways. The model doesn't know your company's documents, and the loop can't survive long jobs that need to pause midway. The first is solved with RAG, the second with workflows that have state and checkpoints.</p>
+    <div class="post-meta">
+      <span>2026.12.06</span><span class="dot"></span><span>16 min</span>
+      <span class="tag">RAG</span><span class="tag">Embeddings</span><span class="tag">LangGraph</span><span class="tag">Rig</span><span class="tag">Workflows</span>
+    </div>
+
+    <nav class="series" aria-label="LLM agents series">
+      <div class="series-label">LLM agent notes · 3 parts</div>
+      <a href="../llm-agent-loop/"><span>Part 1</span>APIs and the agent loop<small>An agent is just a loop</small></a>
+      <a href="../llm-agent-rag-workflow/" aria-current="page"><span>Part 2 · reading now</span>Knowledge and state<small>RAG and workflows, LangGraph and Rig</small></a>
+      <a href="../llm-agent-production/"><span>Part 3</span>Running it and choosing tools<small>Streaming, errors, observability and the choice</small></a>
+    </nav>
+
+    <p><strong>Part 1 recap:</strong> An LLM API is a single request that remembers nothing, and an agent is a loop where the app runs the tools the model picks. Rig and LangChain write that loop for you.</p>
+
+    <h2>The model doesn't know your documents</h2>
+    <p>Models learned from public text up to their training cutoff. They don't know your company wiki, yesterday's policy change or a customer contract. Ask about what they don't know and they make up something plausible. The fix is simple: <strong>put the documents needed for the answer into the request</strong>, and the model reads them and answers. As part 1 showed, the model only reads what's on the note.</p>
+    <p>So why not put in every document? Usually you can't. Even with large context windows, tens of thousands of documents won't fit, and even if they did, every request's input tokens would be huge, making it slow and expensive. The more irrelevant content, the easier it is for answer accuracy to drop. So <strong>you pick only the pieces related to the question</strong>. This is RAG (Retrieval-Augmented Generation).</p>
+
+    <div class="callout info"><span class="label">In plain terms · an open-book exam</span>
+      <p>RAG has the model take an <strong>open-book exam</strong>. It can't bring the whole book in, though, so a librarian looks at the question and photocopies a few relevant pages. The quality of the answer depends as much on <strong>whether the librarian picked the right pages</strong> as on the model's skill.</p>
+      <p>Where the analogy breaks: this librarian doesn't pick by understanding meaning but by <strong>distance between texts turned into numbers</strong>. So it may miss "return policy" when asked about "refunds", or bring a document with the same words but a different meaning.</p>
+    </div>
+
+    <h2>Embeddings: close in meaning, close as vectors</h2>
+    <p>The librarian's tool is the <strong>embedding</strong>. An embedding model turns a chunk of text into a list of hundreds to thousands of numbers (a vector), trained so that texts with similar meanings become similar vectors. "Refund period" and "returns within a few days" are close as vectors despite different words, while "refund period" and "server period expiry" are far apart. Closeness is usually measured by the angle between two vectors (cosine similarity).</p>
+    <p>RAG runs in two stages.</p>
+    <figure class="figure">
+      <svg viewBox="0 0 700 262" role="img" aria-label="RAG flow: in preparation, documents are chunked, embedded and stored in a vector store; at question time, the question is embedded, nearby chunks are found and sent to the model with the question" font-family="Pretendard Variable, Pretendard, sans-serif">
+        <!-- 강조 #3182f6 / 보조 #90c2ff / 회색 #b0b8c1 / 박스 fill #fff stroke #e5e8eb / 글씨 #191f28 #4e5968 #8b95a1 -->
+        <defs><marker id="rag-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#b0b8c1"/></marker></defs>
+        <text x="20" y="20" fill="#8b95a1" font-size="12">Preparation (once, ahead of time)</text>
+        <g font-size="13" text-anchor="middle">
+          <rect x="20" y="30" width="120" height="40" rx="8" fill="#fff" stroke="#d1d6db"/><text x="80" y="55" fill="#191f28">Documents</text>
+          <rect x="170" y="30" width="120" height="40" rx="8" fill="#fff" stroke="#d1d6db"/><text x="230" y="55" fill="#191f28">Chunking</text>
+          <rect x="320" y="30" width="120" height="40" rx="8" fill="#fff" stroke="#d1d6db"/><text x="380" y="55" fill="#191f28">Embedding</text>
+          <rect x="480" y="30" width="190" height="130" rx="10" fill="#3182f6"/><text x="575" y="88" fill="#fff" font-weight="700">Vector store</text><text x="575" y="108" fill="#fff" font-size="12">chunks + vectors + metadata</text>
+        </g>
+        <text x="20" y="104" fill="#8b95a1" font-size="12">On every question</text>
+        <g font-size="13" text-anchor="middle">
+          <rect x="20" y="114" width="120" height="40" rx="8" fill="#fff" stroke="#d1d6db"/><text x="80" y="139" fill="#191f28">Question</text>
+          <rect x="170" y="114" width="120" height="40" rx="8" fill="#fff" stroke="#d1d6db"/><text x="230" y="139" fill="#191f28">Embedding</text>
+          <rect x="320" y="114" width="120" height="40" rx="8" fill="#fff" stroke="#d1d6db"/><text x="380" y="139" fill="#191f28">Nearest k</text>
+          <rect x="170" y="200" width="500" height="44" rx="8" fill="#f2f4f6" stroke="#d1d6db"/><text x="420" y="227" fill="#191f28">Model: "answer only from the material below" + chunks + question</text>
+        </g>
+        <g stroke="#b0b8c1" stroke-width="1.5" fill="none" marker-end="url(#rag-ar)">
+          <path d="M140 50 H168"/><path d="M290 50 H318"/><path d="M440 50 H478"/>
+          <path d="M140 134 H168"/><path d="M290 134 H318"/><path d="M440 134 H478"/>
+          <path d="M380 154 V198"/>
+          <path d="M80 154 V222 H168"/>
+        </g>
+      </svg>
+      <figcaption>Preparation happens once, search on every question. Answer quality depends heavily on whether the right chunks land in the "nearest k".</figcaption>
+    </figure>
+    <p>The principle is simple, but the details decide the results.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Decision</th><th>Why it matters</th><th>Starting point</th></tr></thead>
+      <tbody>
+        <tr><td>Chunk size and split rule</td><td>Too small cuts off context; too large mixes in irrelevant text and blurs search</td><td>Split by paragraph or heading, with a little overlap between chunks</td></tr>
+        <tr><td>Metadata</td><td>Conditions like "2026 policies only" or "only this customer's contract" are hard to filter by vector</td><td>Store document type, date and permissions, and filter at search time</td></tr>
+        <tr><td>Mixing in keyword search</td><td>Product codes, names and error numbers need matching characters, not meaning</td><td>Hybrid search combining vector and keyword (BM25) search</td></tr>
+        <tr><td>Reranking</td><td>Vector distance order can differ from true relevance order</td><td>Pull extra candidates and re-rank them with a reranking model</td></tr>
+        <tr><td>Evaluation</td><td>If retrieval is wrong, the answer is wrong however good the model is</td><td>Collect pairs of question and "documents it should find" and measure retrieval accuracy separately first</td></tr>
+      </tbody>
+    </table></div>
+    <p class="caption">Where and in what format to store vectors connects to Lance and vector databases in <a href="../data-format-ml/">Data Formats part 3</a>.</p>
+
+    <h2>Two ways to bring in RAG</h2>
+    <p>There are two ways to give search results to the model.</p>
+    <ul>
+      <li><strong>Always include (pipeline):</strong> Every question triggers a search, and the results are attached to the system prompt or messages. Simple and predictable, but spends tokens even on questions that need no search.</li>
+      <li><strong>Provide as a tool (agentic RAG):</strong> Register search as one of part 1's tools. The model searches when it judges it necessary, with the query it wants, several times if needed. Flexible, but the model may skip searching or search too much.</li>
+    </ul>
+    <p>The two tools offer these approaches like this.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th></th><th>Rig</th><th>LangChain</th></tr></thead>
+      <tbody>
+        <tr><td>Always include</td><td><code>.dynamic_context(k, index)</code>: finds k items in the index on every request and attaches them</td><td>A chain or middleware that puts retriever results into the prompt</td></tr>
+        <tr><td>Provide as a tool</td><td>A vector store index also works directly as a <code>Tool</code></td><td>Wrap a retriever or search function in <code>@tool</code> and register it with <code>create_agent</code></td></tr>
+        <tr><td>Vector store integrations</td><td>Built-in in-memory store + companion crates for LanceDB, Qdrant, MongoDB, SQLite, Neo4j, PostgreSQL and more</td><td>Dozens of vector stores, document loaders, text splitters and embedding model integrations</td></tr>
+        <tr><td>Embeddings</td><td>Vendor embeddings + local embeddings (rig-fastembed)</td><td>Integrations with most embedding providers</td></tr>
+      </tbody>
+    </table></div>
+<pre><code>// Rig: always include
+let agent = AgentBuilder::new(model)
+    .preamble("Answer only from the material below.")
+    .dynamic_context(3, index)     // nearest 3 for every question
+    .build();</code></pre>
+<pre><code># LangChain: provide as a tool
+retriever = vector_store.as_retriever(search_kwargs={"k": 3})
+
+@tool
+def search_docs(query: str) -&gt; str:
+    """Search internal policy documents. Use when asked about policies, rules or procedures."""
+    return "\n\n".join(d.page_content for d in retriever.invoke(query))
+
+agent = create_agent(model="anthropic:claude-opus-5-5", tools=[search_docs])</code></pre>
+    <p>For RAG alone, the difference is <strong>breadth of integrations</strong>. Choosing and plugging in document loaders (PDF, Notion, web pages), splitters and vector stores offers far more options on the LangChain side. Rig provides the core path (embed → store → search → attach) cleanly through typed interfaces and leaves the rest for you to attach. That's why splitting document ingestion and indexing in Python from search and answering in a Rust service is a common setup.</p>
+
+    <h2>When one loop isn't enough</h2>
+    <p>Part 1's loop suits work that finishes within one request. But situations like these come up.</p>
+    <ul>
+      <li><strong>Long jobs with stages:</strong> "research → draft → review → revise → publish", where each stage needs different prompts and tools.</li>
+      <li><strong>Branching and going back:</strong> If review finds gaps, go back to research.</li>
+      <li><strong>Failure midway:</strong> If a 20-minute job is cut off at minute 15 by a server restart, you don't want to start over.</li>
+      <li><strong>Human approval:</strong> Hard-to-undo tools like sending email, payments or database edits need a person to confirm before running. Approval might take minutes or arrive the next day.</li>
+    </ul>
+    <p>These problems share ingredients.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Concept</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td>State</td><td>What the job has gathered so far: conversation, research results, drafts, approval status</td></tr>
+        <tr><td>Steps (nodes) and transitions (edges)</td><td>What to do, and where to go when it's done. Branches by condition</td></tr>
+        <tr><td>Checkpoint</td><td>Saving the state each time a step finishes. If interrupted, resume from the last saved point</td></tr>
+        <tr><td>HITL (human-in-the-loop)</td><td>Stopping at a given point, waiting for human input, then continuing with that input</td></tr>
+      </tbody>
+    </table></div>
+    <figure class="figure">
+      <svg viewBox="0 0 700 190" role="img" aria-label="Example workflow: research, draft and review steps, going back to research if review finds gaps, and stopping for human approval before publishing. A checkpoint is saved at each step" font-family="Pretendard Variable, Pretendard, sans-serif">
+        <!-- 강조 #3182f6 / 보조 #90c2ff / 회색 #b0b8c1 / 박스 fill #fff stroke #e5e8eb / 글씨 #191f28 #4e5968 #8b95a1 -->
+        <defs><marker id="wf-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#b0b8c1"/></marker></defs>
+        <g font-size="13" text-anchor="middle">
+          <rect x="20" y="50" width="110" height="44" rx="8" fill="#fff" stroke="#d1d6db"/><text x="75" y="77" fill="#191f28">Research</text>
+          <rect x="160" y="50" width="110" height="44" rx="8" fill="#fff" stroke="#d1d6db"/><text x="215" y="77" fill="#191f28">Draft</text>
+          <rect x="300" y="50" width="110" height="44" rx="8" fill="#fff" stroke="#d1d6db"/><text x="355" y="77" fill="#191f28">Review</text>
+          <rect x="440" y="50" width="110" height="44" rx="8" fill="#3182f6"/><text x="495" y="72" fill="#fff" font-weight="700">Approval</text><text x="495" y="87" fill="#fff" font-size="11">stops here</text>
+          <rect x="580" y="50" width="100" height="44" rx="8" fill="#fff" stroke="#d1d6db"/><text x="630" y="77" fill="#191f28">Publish</text>
+        </g>
+        <g stroke="#b0b8c1" stroke-width="1.5" fill="none" marker-end="url(#wf-ar)">
+          <path d="M130 72 H158"/><path d="M270 72 H298"/><path d="M410 72 H438"/><path d="M550 72 H578"/>
+          <path d="M355 50 V24 H75 V48"/>
+        </g>
+        <text x="215" y="18" fill="#4e5968" font-size="12" text-anchor="middle">gaps → back to research (conditional)</text>
+        <g fill="#90c2ff">
+          <circle cx="75" cy="118" r="6"/><circle cx="215" cy="118" r="6"/><circle cx="355" cy="118" r="6"/><circle cx="495" cy="118" r="6"/>
+        </g>
+        <path d="M75 118 H495" stroke="#90c2ff" stroke-width="1.5" stroke-dasharray="4 4" fill="none"/>
+        <text x="20" y="150" fill="#4e5968" font-size="12">● State is saved as a checkpoint after each step. After a server restart, resume from the last dot;</text>
+        <text x="20" y="168" fill="#4e5968" font-size="12">an approval that arrives the next day continues from the saved state.</text>
+      </svg>
+      <figcaption>If a loop is "one run", a workflow is "a run that is saved and continued".</figcaption>
+    </figure>
+
+    <h3>LangGraph: a whole graph runtime</h3>
+    <p>LangGraph is a runtime that turns these ingredients directly into an API. You define the state as a type, register functions (nodes), draw the connections between them (edges), and compile with a checkpointer attached.</p>
+<pre><code>class State(TypedDict):
+    question: str
+    notes: list[str]
+    draft: str
+
+graph = StateGraph(State)
+graph.add_node("research", research)
+graph.add_node("write", write)
+graph.add_node("review", review)
+graph.add_edge(START, "research")
+graph.add_edge("research", "write")
+graph.add_edge("write", "review")
+graph.add_conditional_edges("review", lambda s: "research" if needs_more(s) else END)
+
+app = graph.compile(checkpointer=checkpointer)        # in-memory, SQLite, Postgres, etc.
+app.invoke({"question": "..."}, config={"configurable": {"thread_id": "job-42"}})</code></pre>
+    <p>Three core features:</p>
+    <ul>
+      <li><strong>Checkpoints and threads:</strong> State is saved each time a node finishes, grouped by <code>thread_id</code>. Calling again with the same thread continues, and you can go back to a saved past point and rerun with a different choice (time travel).</li>
+      <li><strong>HITL:</strong> Calling <code>interrupt(...)</code> inside a node stops execution right there and saves the state. Once a person decides, you rerun the same thread with <code>Command(resume=decision)</code> and it continues. The approval can come the next day.</li>
+      <li><strong>Mixing with the model loop:</strong> A single node can run part 1's agent. So "the overall flow is decided by code (workflow), and within each step the model chooses (agent)" comes naturally. LangChain 1.0's <code>create_agent</code> is itself a graph built on this runtime.</li>
+    </ul>
+    <p>The price is conceptual weight. You need to understand state merge rules (reducers), nodes and edges, checkpointers and threads, and it's overkill for a simple agent.</p>
+
+    <h3>Rig: parts, with assembly left to you</h3>
+    <p>Rig has no graph definition API like LangGraph. Instead it has parts that can solve the same problems.</p>
+    <ul>
+      <li><strong>Saveable run state:</strong> Internally, Rig's agent loop is a state machine that advances one step at a time (<code>AgentRun</code>), and that state can be serialized. You can save it between steps like "call model", "run tools" and "done", and continue in another process. It must be resumed with the same Rig version, and since the saved state contains the conversation as is, storage and security policies are yours to handle.</li>
+      <li><strong>Conversation storage (rig-memory):</strong> Attach a store to an agent and it loads and saves conversations as named logs. If two runs try to change the same conversation at once, the later one fails, so conversations don't get tangled.</li>
+      <li><strong>Hooks:</strong> Step in at points like before a model call or before a tool runs to modify the request, deny a tool run or stop the run. That's where an approval check goes in front of a dangerous tool.</li>
+    </ul>
+    <p>So building the workflow above in Rust usually looks like this: steps as an <code>enum</code>, transitions as a <code>match</code>, and the state struct saved to a database with serde. At a step that needs human approval, save the state and finish; when the approval API is called, load the saved state and run from the next step.</p>
+<pre><code>enum Step { Research, Write, Review, AwaitApproval, Publish, Done }
+
+loop {
+    state.step = match state.step {
+        Step::Research => { research(&amp;agent, &amp;mut state).await?; Step::Write }
+        Step::Write    => { write(&amp;agent, &amp;mut state).await?;    Step::Review }
+        Step::Review   => if needs_more(&amp;state) { Step::Research } else { Step::AwaitApproval },
+        Step::AwaitApproval => { save(&amp;state).await?; return Ok(()) }   // load on approval, continue at Publish
+        Step::Publish  => { publish(&amp;state).await?; Step::Done }
+        Step::Done     => break,
+    };
+    save(&amp;state).await?;                                                 // checkpoint at every step
+}</code></pre>
+    <p>The code is longer than LangGraph's, but because state and steps are all types, the compiler catches a missing branch (a step not handled in the <code>match</code>). You can also choose storage, retries and the approval API to suit your own service. On the other hand, time travel, graph visualization and run history UIs are yours to build.</p>
+
+    <h3>Comparison</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Need</th><th>LangGraph</th><th>Rig (Rust)</th></tr></thead>
+      <tbody>
+        <tr><td>Steps and branching</td><td>Node, edge and conditional edge APIs</td><td><code>enum</code> and <code>match</code> by hand. A missing branch is a compile error</td></tr>
+        <tr><td>State</td><td>Defined with <code>TypedDict</code> etc., merged with reducers</td><td>A struct + serde</td></tr>
+        <tr><td>Checkpoints</td><td>Attach a checkpointer and every step saves automatically</td><td>Save it yourself. The agent run state itself is serializable too</td></tr>
+        <tr><td>Resuming</td><td>Call again with <code>thread_id</code></td><td>Load the saved state and run from the next step</td></tr>
+        <tr><td>Human approval</td><td><code>interrupt()</code> and <code>Command(resume=...)</code></td><td>Block with a hook, save state, resume from the approval API</td></tr>
+        <tr><td>Going back to a past point</td><td>Built in (time travel)</td><td>Build it yourself</td></tr>
+        <tr><td>Fits when</td><td>Building workflows with many, often-changing steps quickly</td><td>The flow is fairly fixed and service-specific storage and operations matter</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>Common mistakes</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Symptom</th><th>Cause</th><th>Fix</th></tr></thead>
+      <tbody>
+        <tr><td>Still making things up after adding RAG</td><td>Search brings the wrong chunks, and the model writes from them</td><td>Check and evaluate search results on their own first. Tune chunk size, hybrid, rerank</td></tr>
+        <tr><td>Doesn't say "I don't know" without grounds</td><td>No instruction blocking answers outside the material</td><td>"If it isn't in the material, say you don't know", and require citations</td></tr>
+        <tr><td>Product codes or names aren't found</td><td>Vector search only</td><td>Mix in keyword search</td></tr>
+        <tr><td>Long jobs restart from scratch when cut off</td><td>State kept only in memory</td><td>Save a checkpoint at every step</td></tr>
+        <tr><td>Jobs awaiting approval vanish on server restart</td><td>Waiting implemented as an in-process <code>await</code></td><td>Save state and finish; load and resume on approval</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>Self-check</h2>
+    <details class="qa"><summary>Q. Why pick documents with RAG rather than putting them all in the context?</summary><p>The documents may not fit in the context window, and even if they did, every request's input tokens would be large, making it slow and costly, and the more irrelevant content, the blurrier answers tend to get.</p></details>
+    <details class="qa"><summary>Q. How do you choose between "always include" and "provide as a tool" for RAG?</summary><p>If nearly every question needs material and predictability matters, always include. If some questions need no search, or need several searches with different queries, provide it as a tool.</p></details>
+    <details class="qa"><summary>Q. How do checkpoints differ from conversation memory?</summary><p>Conversation memory saves message history to carry into the next conversation; a checkpoint saves the workflow's whole state (which step, gathered material, approval status) at every step so execution can resume from where it was cut off.</p></details>
+    <details class="qa"><summary>Q. How does LangGraph's interrupt correspond to implementing approval in Rig?</summary><p>In LangGraph, <code>interrupt()</code> handles stopping and saving state, and <code>Command(resume=...)</code> continues. In Rig, you block the tool run with a hook, save the state yourself and end the run, then when the approval request arrives, load the saved state and run from the next step.</p></details>
+
+    <h2>Summary</h2>
+    <div class="summary"><ul>
+      <li>RAG finds document chunks related to the question and puts them in the request. Finding is done with embeddings (close in meaning, close as vectors) and vector search.</li>
+      <li>RAG quality is decided by retrieval. Mind chunk size, metadata filters, mixing in keyword search, reranking and retrieval evaluation.</li>
+      <li>RAG can be included every time (pipeline) or provided as a tool (agentic). LangChain's strength is breadth of integrations; Rig's is a typed core path.</li>
+      <li>Long jobs need state, steps, checkpoints and human approval. LangGraph provides all of it as a runtime; Rig provides parts like saveable run state and hooks and leaves assembly to you.</li>
+      <li>Part 3 looks at streaming, errors and observability when shipping this as a service, and compares the three tools in one table.</li>
+    </ul></div>
+
+    <h3>References</h3>
+    <ul>
+      <li><a href="https://docs.langchain.com/oss/python/langchain/retrieval">LangChain: Retrieval</a></li>
+      <li><a href="https://docs.langchain.com/oss/python/langgraph/overview">LangGraph: Overview</a>, <a href="https://docs.langchain.com/oss/python/langgraph/persistence">Persistence</a>, <a href="https://docs.langchain.com/oss/python/langgraph/interrupts">Interrupts</a></li>
+      <li><a href="https://docs.rs/rig">Rig API docs (docs.rs)</a></li>
+      <li><a href="https://www.anthropic.com/engineering/contextual-retrieval">Anthropic: Contextual Retrieval</a></li>
+    </ul>
+
+    <nav class="series-pager" aria-label="Previous and next part">
+      <a href="../llm-agent-loop/"><span>← Part 1</span>APIs and the agent loop</a>
+      <a class="next" href="../llm-agent-production/"><span>Part 3 →</span>Running it and choosing tools</a>
+    </nav>
+  </main>
+  <footer class="site-footer">naelog · dev</footer>
+  <script src="../../../assets/edit.js"></script>
+</body>
+</html>
