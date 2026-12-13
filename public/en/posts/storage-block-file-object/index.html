@@ -384,6 +384,10 @@ url = s3.generate_presigned_url("get_object",
     <p>The price is clear too. Every request goes through an HTTP round trip and distributed software, so single-request latency is a few to tens of ms, the longest of the three. That is why object storage suits data that is "written once, read many times, large in volume and taken out from many places". For such data it has versioning (keep old versions when overwritten), lifecycle rules (move old data to cheaper classes automatically), Object Lock (no deletion for a set period) and multipart upload (split large files into parts uploaded in parallel).</p>
 
     <h3>What MinIO actually does on the disks</h3>
+    <div class="callout info"><span class="label">What MinIO is · S3 you run on your own servers</span>
+      <p>MinIO is an <strong>object storage server program</strong> that offers the same API as Amazon S3. It isn't a physical device like a disk; it's software that runs on a server's disks, manages data as "bucket + key → object", and lets you put and get it over HTTP (the S3 API). Because objects are written and read whole, as shown above, applications access it through S3 SDKs or the API rather than mounting it in the OS like a drive.</p>
+      <p>It's mostly used as an S3 replacement on in-house servers or Kubernetes, for storing images, video, logs and backups, and as a data lake or ML training data store. It's also handy for imitating S3 in local development: keep your S3 code as is and change only the endpoint.</p>
+    </div>
     <p>Object storage also ends up on disks. So how is it different from "putting files on a disk"? Following MinIO's internals makes it clear. Say you build a cluster of 4 servers with 4 disks each, 16 disks in total.</p>
 
     <figure class="figure">
