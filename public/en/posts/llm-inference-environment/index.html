@@ -8,6 +8,7 @@
   <!-- 홈 목록에 쓰이는 정보 -->
   <meta name="post:log" content="dev" />
   <meta name="post:date" content="2026-11-27" />
+  <meta name="post:topic" content="LLM Serving · Extra" />
   <meta name="post:category" content="Infra" />
   <meta name="post:tags" content="LLM Serving, vLLM, Tensor Parallel, Reproducibility" />
   <link rel="stylesheet" href="../../../assets/naedevlog.css" />
@@ -43,6 +44,7 @@
   </div></header>
 
   <main class="wrap">
+    <div class="category">LLM Serving · Extra</div>
     <h1>Why answers change when only the GPU count changes: inference environment and tensor parallel</h1>
     <p class="lead">Even with the same model files, the answer can change with the engine, the quantization kernel, or how many GPUs the model is split across. This post covers why the unit of deployment is the whole inference environment rather than the model, and how to narrow down the cause when quality differs.</p>
     <div class="post-meta">

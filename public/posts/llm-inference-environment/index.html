@@ -8,6 +8,7 @@
   <!-- 홈 목록에 쓰이는 정보 -->
   <meta name="post:log" content="dev" />
   <meta name="post:date" content="2026-11-27" />
+  <meta name="post:topic" content="LLM 서빙 · 번외" />
   <meta name="post:category" content="Infra" />
   <meta name="post:tags" content="LLM 서빙, vLLM, Tensor Parallel, 재현성" />
   <link rel="stylesheet" href="../../assets/naedevlog.css" />
@@ -43,6 +44,7 @@
   </div></header>
 
   <main class="wrap">
+    <div class="category">LLM 서빙 · 번외</div>
     <h1>GPU 장수만 바꿨는데 왜 답이 달라질까: 추론 환경과 tensor parallel</h1>
     <p class="lead">같은 모델 파일이라도 엔진, 양자화 커널, GPU를 몇 장으로 나누느냐에 따라 답이 달라질 수 있습니다. 이 글은 "모델"이 아니라 "추론 환경 전체"를 배포 단위로 봐야 하는 이유와, 품질 차이가 생겼을 때 원인을 좁혀 가는 방법을 다룹니다.</p>
     <div class="post-meta">

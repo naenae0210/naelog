@@ -6,7 +6,7 @@ import { DEFAULT_LOG, LOGS, logOf } from './logs';
 
 export interface PostInfo {
   slug: string; lang: 'ko' | 'en'; log: string; title: string; description: string; series: string; part: number;
-  date: string; time: string; category: string; tags: string[]; draft: boolean;
+  date: string; time: string; category: string; topic: string; tags: string[]; draft: boolean;
 }
 
 const decode = (s: string) =>
@@ -36,6 +36,8 @@ export function getPosts(lang: 'ko' | 'en' = 'ko'): PostInfo[] {
         // 같은 날짜 안의 순서를 정할 때만 쓰는 선택 값(HH:MM). 없으면 빈 값
         time: meta(html, 'post:time'),
         category: meta(html, 'post:category') || '기타',
+        // 시리즈가 아닌 글의 목록 표시용 주제(선택). 없으면 카테고리를 보여 준다
+        topic: meta(html, 'post:topic'),
         // 태그는 쉼표로 나눈다. 태그 안의 쉼표는 \, 로 쓴다 (예: Peau noire\, masques blancs)
         tags: meta(html, 'post:tags').split(/(?<!\\),/).map((t) => t.replace(/\\,/g, ',').trim()).filter(Boolean),
         // 시리즈 글의 편 번호. 같은 날짜면 시리즈끼리 모으고 뒤 편이 위로 온다

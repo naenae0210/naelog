@@ -34,6 +34,7 @@ Astro 정적 사이트이고 GitHub Pages로 배포한다. 저장소는 `naenae0
      - 새 칸(Security, Frontend, Culture 등)은 해당 글이 생길 때 여기에 더한다.
    - `post:tags`: 쉼표로 나눈다. 태그 안에 쉼표가 있으면 `\,`로 쓴다 (예: `Peau noire\, masques blancs`). dev 태그에서 제품과 기술 이름은 원래 표기(`Kubernetes`, `PostgreSQL`), 개념은 한국어(`네트워크`, `캐시`)로 쓴다.
    - `post:date`: YYYY-MM-DD. 이 날짜 순으로 홈에 정렬된다.
+   - `post:topic`(선택): 시리즈가 아닌 글에서 목록 제목 위에 카테고리 대신 보여 줄 주제(예: `스토리지`). 필터는 계속 `post:category`로 한다. 글 머리의 `.category`에도 같은 주제를 쓴다.
    - `post:time`(선택): HH:MM. 같은 날짜에 쓴 글끼리 순서를 정할 때만 쓴다. 늦은 시각이 위로 온다.
    - 아직 공개하지 않을 글은 `post:draft`를 `true`로 둔다.
 3. 본문을 쓰고 필요 없는 컴포넌트는 지운다.

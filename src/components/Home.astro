@@ -20,9 +20,9 @@ const alt = en ? { lang: 'ko', href: `${base}${path}` } : { lang: 'en', href: `$
 // 주제 필터는 dev 목록에서만 쓴다. book, scrap은 저자와 매체가 너무 많아 버튼이 늘어진다.
 const categories = log === 'dev' ? [...new Set(posts.map((p) => p.category))] : [];
 const fmtDate = (d: string) => d.replaceAll('-', '.');
-// 시리즈 글은 주제 대신 "LLM 서빙 1편"처럼 시리즈와 편 번호를 보여 준다
-const label = (p: { series: string; part: number; category: string }) =>
-  p.series && p.part ? (en ? `${p.series} · Part ${p.part}` : `${p.series} ${p.part}편`) : p.category;
+// 시리즈 글은 주제 대신 "LLM 서빙 1편"처럼 시리즈와 편 번호를, 단독 글은 post:topic이 있으면 그것을 보여 준다
+const label = (p: { series: string; part: number; category: string; topic: string }) =>
+  p.series && p.part ? (en ? `${p.series} · Part ${p.part}` : `${p.series} ${p.part}편`) : (p.topic || p.category);
 ---
 <!doctype html>
 <html lang={lang}>
