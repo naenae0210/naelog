@@ -1,0 +1,372 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>쿠버네티스 표준 아키텍처 2027을 CS로 읽기: 왜 필요했고, 각 도구는 어느 칸에 있나 · naelog</title>
+  <meta name="description" content="요즘IT의 「2027년 쿠버네티스 표준 아키텍처」에 나온 도구를 운영체제, 네트워크, 분산 시스템, 보안의 CS 기반으로 다시 읽습니다. 쿠버네티스가 왜 필요해졌는지부터, 글에 나온 기술 전부를 계층별로 배치하고 같은 칸의 기술과 무엇이 다른지, 이번에 왜 빠지고 추가됐는지 정리했습니다." />
+  <!-- 홈 목록에 쓰이는 정보 -->
+  <meta name="post:log" content="dev" />
+  <meta name="post:date" content="2026-12-13" />
+  <meta name="post:updated" content="2026-12-22" />
+  <meta name="post:category" content="AI Infra" />
+  <meta name="post:tags" content="쿠버네티스, 클라우드 네이티브, CNCF, 아키텍처" />
+  <link rel="stylesheet" href="../../assets/naedevlog.css" />
+  <link rel="alternate" hreflang="en" href="../../en/posts/kubernetes-standard-architecture-2027/" />
+  <script src="../../assets/site.js"></script>
+  <style>
+    /* 설명이 긴 표는 칸 안에서 줄바꿈한다 */
+    .table-wrap td:not(.num) { white-space: normal; min-width: 7em; }
+    .table-wrap th { white-space: nowrap; }
+    .table-wrap td:first-child { white-space: nowrap; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <header class="site-header"><div class="inner">
+    <a class="logo" href="../../">naelog</a>
+    <nav class="nav">
+      <a href="../../dev/" aria-current="page">dev</a>
+      <a href="../../book/">book</a>
+      <a href="../../scrap/">scrap</a>
+    </nav>
+  </div></header>
+
+  <main class="wrap">
+    <div class="category">AI Infra</div>
+    <h1>쿠버네티스 표준 아키텍처 2027을 CS로 읽기: 왜 필요했고, 각 도구는 어느 칸에 있나</h1>
+    <p class="lead">쿠버네티스 생태계 지도에는 도구가 수십 개 올라 있어서, 이름만 외우다 보면 금방 길을 잃습니다. 도구마다 운영체제, 네트워크, 분산 시스템, 보안 중 어느 문제를 푸는지로 다시 놓으면, 처음 보는 도구도 어느 칸에 들어갈지 보입니다.</p>
+    <div class="post-meta">
+      <span>2026.12.13</span><span class="dot"></span><span>28분</span>
+      <span class="tag">쿠버네티스</span><span class="tag">클라우드 네이티브</span><span class="tag">CNCF</span><span class="tag">아키텍처</span>
+    </div>
+
+    <a class="source" href="https://yozm.wishket.com/magazine/detail/4066/" target="_blank" rel="noopener">
+      <span class="source-title">2027년 쿠버네티스 표준 아키텍처</span>
+      <span class="source-by">조훈, 심근우, 문성주, 이성민 · 요즘IT, 2026년 12월</span>
+      <span class="source-url">yozm.wishket.com/magazine/detail/4066</span></a>
+
+    <h2>쿠버네티스 이전에는 어떻게 일했나</h2>
+    <p>서비스 하나를 띄우는 방법은 세 단계를 거쳐 왔습니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>시대</th><th>일하는 방식</th><th>한계</th></tr></thead>
+      <tbody>
+        <tr><td>물리 서버</td><td>서버 한 대에 OS를 깔고, 사람이 접속해 패키지를 설치하고 앱을 실행</td><td>서버마다 설정이 조금씩 달라짐(설정 표류). 한 서버에 여러 앱을 올리면 라이브러리 버전이 충돌하고, 한 앱이 CPU나 메모리를 다 먹으면 옆 앱이 죽음. 서버를 늘리는 데 몇 주</td></tr>
+        <tr><td>가상 머신</td><td>하이퍼바이저가 서버 하나를 여러 VM으로 나누고, VM마다 OS가 따로 돎</td><td>격리는 좋아졌지만 VM마다 OS 전체가 있어 무겁고 부팅이 느림. 여전히 "VM 안에 무엇이 깔렸는지"는 사람과 스크립트가 관리</td></tr>
+        <tr><td>컨테이너</td><td>앱과 의존성을 이미지 하나로 묶고, 같은 커널 위에서 격리된 프로세스로 실행</td><td>가볍고 어디서나 똑같이 돌지만, 컨테이너가 수백, 수천 개가 되면 "어느 서버에 띄울지, 죽으면 누가 다시 띄울지, 서로 어떻게 찾을지"를 사람이 할 수 없음</td></tr>
+      </tbody>
+    </table></div>
+    <p>쿠버네티스는 마지막 줄의 문제, 즉 <strong>수많은 컨테이너를 여러 서버에 나눠 띄우고 계속 원하는 상태로 유지하는 일</strong>을 자동화하려고 나왔습니다. Google이 내부에서 쓰던 Borg의 경험을 바탕으로 2014년에 공개했고, 지금은 CNCF(Cloud Native Computing Foundation)가 관리합니다.</p>
+
+    <h2>쿠버네티스가 서 있는 CS 기반</h2>
+    <p>쿠버네티스와 주변 도구는 새로운 마법이 아니라, 오래된 CS 개념 네 묶음을 조합한 것입니다. 이 네 가지를 먼저 잡아 두면 뒤에 나오는 도구 대부분이 "이 개념의 구현"으로 읽힙니다.</p>
+
+    <h3>운영체제: 격리와 자원 제한</h3>
+    <p>컨테이너는 가상 머신이 아니라 <strong>리눅스 프로세스</strong>입니다. 커널의 두 기능이 프로세스를 상자에 넣습니다. <strong>namespace</strong>는 프로세스가 보는 세상을 나눕니다(자기만의 프로세스 목록, 네트워크, 파일 시스템). <strong>cgroup</strong>은 쓸 수 있는 CPU와 메모리의 양을 제한합니다. 그래서 컨테이너는 VM보다 훨씬 가볍지만, 모든 컨테이너가 <strong>호스트 커널 하나를 공유</strong>합니다. 커널에 취약점이 있으면 상자를 뚫고 나올 수 있다는 뜻이고, 뒤에 나오는 샌드박스 런타임이 이 약점을 메웁니다. 어느 컨테이너를 어느 서버에 놓을지는 OS의 CPU 스케줄링을 클러스터 크기로 넓힌 <strong>스케줄링</strong> 문제입니다.</p>
+
+    <h3>분산 시스템: 원하는 상태와 조정 루프</h3>
+    <p>쿠버네티스의 가장 중요한 아이디어는 <strong>선언형 원하는 상태(desired state)와 조정 루프(reconciliation loop)</strong>입니다. 사용자는 "이 앱을 3개 띄워 둬"라고 원하는 상태를 API 서버에 적고, 그 상태는 <strong>etcd</strong>(Raft 합의 알고리즘으로 여러 노드가 같은 값을 갖게 하는 키-값 저장소)에 저장됩니다. 컨트롤러들은 끝없이 "원하는 상태"와 "실제 상태"를 비교하고 차이를 줄이는 행동을 합니다. 하나가 죽으면 다시 띄우고, 넘치면 지웁니다.</p>
+    <figure class="figure">
+      <svg viewBox="0 0 700 200" role="img" aria-label="조정 루프: 원하는 상태와 실제 상태를 비교하고 차이를 줄이는 행동을 반복한다" font-family="Pretendard Variable, Pretendard, sans-serif">
+        <!-- 강조 #3182f6 / 보조 #90c2ff / 회색 #b0b8c1 / 박스 fill #fff stroke #e5e8eb / 글씨 #191f28 #4e5968 #8b95a1 -->
+        <defs><marker id="rec-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#b0b8c1"></path></marker></defs>
+        <rect x="20" y="30" width="190" height="64" rx="10" fill="#fff" stroke="#d1d6db"></rect>
+        <text x="115" y="56" fill="#191f28" font-size="14" font-weight="700" text-anchor="middle">원하는 상태</text>
+        <text x="115" y="78" fill="#4e5968" font-size="12" text-anchor="middle">"앱 3개" (etcd에 저장)</text>
+        <rect x="255" y="30" width="190" height="64" rx="10" fill="#3182f6"></rect>
+        <text x="350" y="56" fill="#fff" font-size="14" font-weight="700" text-anchor="middle">컨트롤러</text>
+        <text x="350" y="78" fill="#fff" font-size="12" text-anchor="middle">비교하고 차이를 줄임</text>
+        <rect x="490" y="30" width="190" height="64" rx="10" fill="#fff" stroke="#d1d6db"></rect>
+        <text x="585" y="56" fill="#191f28" font-size="14" font-weight="700" text-anchor="middle">실제 상태</text>
+        <text x="585" y="78" fill="#4e5968" font-size="12" text-anchor="middle">지금 2개 (하나 죽음)</text>
+        <g stroke="#b0b8c1" stroke-width="1.5" fill="none" marker-end="url(#rec-ar)">
+          <path d="M210 62 H253"></path>
+          <path d="M585 94 V130 H350 V96"></path>
+          <path d="M445 62 H488"></path>
+        </g>
+        <text x="467" y="52" fill="#4e5968" font-size="11" text-anchor="middle">하나 더 띄움</text>
+        <text x="467" y="148" fill="#4e5968" font-size="12" text-anchor="middle">관찰</text>
+        <text x="20" y="182" fill="#4e5968" font-size="12">이 루프는 쿠버네티스 밖에서도 반복됩니다: Argo CD(Git ↔ 클러스터), Terraform(코드 ↔ 클라우드), cert-manager, ESO, 오퍼레이터.</text>
+      </svg>
+      <figcaption>"무엇을 할지"가 아니라 "어떤 상태여야 하는지"를 적으면, 루프가 계속 그 상태로 맞춥니다.</figcaption>
+    </figure>
+    <p>이 방식 덕분에 장애 복구가 특별한 절차가 아니라 평소 동작이 됩니다. 그리고 이 패턴은 쿠버네티스 밖으로 퍼졌습니다. 쿠버네티스 API를 확장하는 <strong>CRD</strong>(Custom Resource Definition)로 새 종류의 "원하는 상태"를 정의하고, 그것을 맞추는 컨트롤러를 붙인 것을 <strong>오퍼레이터</strong>라고 부릅니다. 뒤에 나오는 Rook, Strimzi, cert-manager, ESO, KEDA가 모두 이 구조입니다.</p>
+
+    <h3>네트워크: 계층, 프록시, 서비스 찾기</h3>
+    <p>컨테이너는 수시로 죽고 다시 생기며 IP가 바뀝니다. 그래서 쿠버네티스는 "모든 파드는 NAT 없이 서로 통신할 수 있다"는 평평한 네트워크 모델을 정하고, 실제 구현은 <strong>CNI</strong>(Container Network Interface) 플러그인에 맡깁니다. 바뀌는 파드 IP 앞에는 고정된 가상 IP(Service)를 두고, 그 주소로 온 패킷을 실제 파드로 보내는 일을 커널 규칙(iptables, ipvs)이나 eBPF로 처리합니다. 밖에서 들어오는 HTTP 요청을 경로와 호스트 이름으로 나누는 것은 L7 <strong>리버스 프록시</strong>의 일이고, 서비스 사이 통신을 가로채 암호화하고 재시도하는 것은 <strong>서비스 메시</strong>의 일입니다. OSI 계층으로 보면 L2(ARP), L3(IP 라우팅, BGP), L4(TCP 로드밸런싱), L7(HTTP 라우팅)이 모두 등장합니다.</p>
+
+    <h3>보안: 인증, 인가, 신뢰</h3>
+    <p>보안은 세 질문으로 나뉩니다. <strong>인증</strong>(너는 누구인가: SSO, OIDC, 인증서), <strong>인가</strong>(무엇을 해도 되는가: RBAC, 정책), <strong>비밀과 신뢰</strong>(비밀번호와 키를 어디에 두고, 통신 상대를 어떻게 믿는가: 시크릿 관리, TLS와 PKI). 여기에 "무슨 일이 있었는가"를 남기는 <strong>감사</strong>와, 실행 중에 이상한 행동을 잡는 <strong>런타임 탐지</strong>가 더해집니다.</p>
+
+    <h3>그래서 누구에게 무엇이 좋아졌나</h3>
+    <ul>
+      <li><strong>개발자:</strong> "어느 서버에 어떻게 배포하나" 대신 원하는 상태를 YAML로 적고 Git에 올리면 됩니다. 같은 이미지가 노트북, 테스트, 운영에서 똑같이 돕니다.</li>
+      <li><strong>운영자:</strong> 서버가 죽어도 조정 루프가 다른 서버에 다시 띄웁니다. 수작업 장애 대응이 줄고, 서버를 가축처럼 교체할 수 있습니다.</li>
+      <li><strong>조직:</strong> 서버 하나에 여러 앱을 촘촘히 올려 자원 활용률이 올라가고, 클라우드와 온프레미스에서 같은 방식으로 운영합니다.</li>
+      <li><strong>AI 팀:</strong> 값비싼 GPU를 팀끼리 나눠 쓰고, 분산 학습과 추론 서빙을 같은 플랫폼에서 돌립니다. 이번 2027년판에 가속기 관리, 작업 큐, 샌드박스 칸이 새로 생긴 이유이기도 합니다.</li>
+    </ul>
+    <p>대가도 분명합니다. 쿠버네티스 자체는 "컨테이너를 원하는 상태로 유지"까지만 하고, 접근 제어, 인증서, 시크릿, 관측, 배포 파이프라인은 비워 둡니다. 그 빈칸을 채우는 도구가 수백 개라서 이런 "표준 아키텍처" 그림이 필요해집니다.</p>
+
+    <h2>큰 그림: 여덟 개의 층</h2>
+    <p>원글의 칸들을 CS 관점으로 묶으면 아래처럼 쌓입니다. 아래에서 위로 올라갈수록 사람과 앱에 가까워지고, 보안과 관측은 모든 층을 세로로 가로지릅니다.</p>
+    <figure class="figure">
+      <svg viewBox="0 0 700 380" role="img" aria-label="쿠버네티스 생태계의 층: 클러스터 만들기, 컨트롤 플레인, 실행, 스케줄링과 확장, 네트워크, 저장과 데이터, 배포 흐름, 그리고 세로로 보안과 관측" font-family="Pretendard Variable, Pretendard, sans-serif">
+        <!-- 강조 #3182f6 / 보조 #90c2ff / 회색 #b0b8c1 / 박스 fill #fff stroke #e5e8eb / 글씨 #191f28 #4e5968 #8b95a1 -->
+        <g font-size="13">
+          <rect x="20" y="10" width="480" height="44" rx="8" fill="#fff" stroke="#d1d6db"></rect>
+          <text x="34" y="30" fill="#191f28" font-weight="700">배포 흐름과 사용성</text><text x="34" y="46" fill="#8b95a1" font-size="11">CI, CD, 빌드, Helm, UI</text>
+          <rect x="20" y="60" width="235" height="44" rx="8" fill="#fff" stroke="#d1d6db"></rect>
+          <text x="34" y="80" fill="#191f28" font-weight="700">네트워크</text><text x="34" y="96" fill="#8b95a1" font-size="11">CNI, Gateway API, LB, 메시</text>
+          <rect x="265" y="60" width="235" height="44" rx="8" fill="#fff" stroke="#d1d6db"></rect>
+          <text x="279" y="80" fill="#191f28" font-weight="700">저장과 데이터</text><text x="279" y="96" fill="#8b95a1" font-size="11">스토리지, 백업, 레지스트리, Kafka</text>
+          <rect x="20" y="110" width="480" height="44" rx="8" fill="#fff" stroke="#d1d6db"></rect>
+          <text x="34" y="130" fill="#191f28" font-weight="700">스케줄링과 확장</text><text x="34" y="146" fill="#8b95a1" font-size="11">작업 큐, 이벤트 기반 자동 확장</text>
+          <rect x="20" y="160" width="480" height="44" rx="8" fill="#fff" stroke="#d1d6db"></rect>
+          <text x="34" y="180" fill="#191f28" font-weight="700">실행</text><text x="34" y="196" fill="#8b95a1" font-size="11">컨테이너 런타임, 샌드박스, 가상화, 가속기</text>
+          <rect x="20" y="210" width="480" height="60" rx="8" fill="#3182f6"></rect>
+          <text x="34" y="234" fill="#fff" font-weight="700">쿠버네티스 컨트롤 플레인</text><text x="34" y="254" fill="#fff" font-size="11">API 서버, etcd, 스케줄러, 컨트롤러 (원하는 상태와 조정 루프)</text>
+          <rect x="20" y="276" width="480" height="44" rx="8" fill="#fff" stroke="#d1d6db"></rect>
+          <text x="34" y="296" fill="#191f28" font-weight="700">클러스터 만들기</text><text x="34" y="312" fill="#8b95a1" font-size="11">프로비저너, IaC</text>
+          <rect x="20" y="326" width="480" height="40" rx="8" fill="#f2f4f6" stroke="#d1d6db"></rect>
+          <text x="34" y="351" fill="#4e5968">인프라: 베어메탈, VM, 클라우드 (관리형 EKS, AKS, GKE)</text>
+          <rect x="515" y="10" width="80" height="356" rx="8" fill="#90c2ff"></rect>
+          <text x="555" y="180" fill="#191f28" font-weight="700" text-anchor="middle">보안</text>
+          <text x="555" y="200" fill="#191f28" font-size="11" text-anchor="middle">접근·인증</text>
+          <text x="555" y="216" fill="#191f28" font-size="11" text-anchor="middle">인증서·시크릿</text>
+          <text x="555" y="232" fill="#191f28" font-size="11" text-anchor="middle">런타임 보안</text>
+          <rect x="605" y="10" width="80" height="356" rx="8" fill="#90c2ff"></rect>
+          <text x="645" y="180" fill="#191f28" font-weight="700" text-anchor="middle">관측</text>
+          <text x="645" y="200" fill="#191f28" font-size="11" text-anchor="middle">메트릭·로그</text>
+          <text x="645" y="216" fill="#191f28" font-size="11" text-anchor="middle">트레이스</text>
+          <text x="645" y="232" fill="#191f28" font-size="11" text-anchor="middle">프로파일</text>
+        </g>
+      </svg>
+      <figcaption>원글의 칸을 이 글에서 다시 묶은 것입니다. 원글의 그림 배치와는 다릅니다.</figcaption>
+    </figure>
+
+    <h3>2026년판에서 무엇이 바뀌었나</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>변화</th><th>칸</th><th>이유 (원글 기준)</th></tr></thead>
+      <tbody>
+        <tr><td>삭제</td><td>MLOps (Kubeflow)</td><td>모델 학습과 배포가 AI 워크로드와 직접 이어져 AI 장의 "학습과 MLOps" 칸으로 이동</td></tr>
+        <tr><td>삭제</td><td>서버리스 (Knative)</td><td>여러 워크로드가 공통으로 쓰는 자동 확장을 칸으로 두는 편이 맞아 KEDA 칸으로 대체. 이미 쓰고 있다면 계속 써도 됨</td></tr>
+        <tr><td>삭제</td><td>인그레스 컨트롤러 (Ingress NGINX)</td><td>2025년 11월 지원 종료 발표, 2026년 3월 이후 보안 업데이트 중단, 저장소 보관(archived). Gateway API 구현체로 대체</td></tr>
+        <tr><td>추가</td><td>AI 장으로 이어지는 칸</td><td>AI 장의 도구가 쿠버네티스 장 구성 요소를 그대로 쓰기 때문</td></tr>
+        <tr><td>추가</td><td>인증서 관리, 이벤트 기반 파드 자동 확장, 가속기 관리, 작업 큐, 샌드박스 런타임</td><td>널리 쓰이는데 빠져 있었거나(cert-manager), AI 추론과 학습, 에이전트 실행이 요구하는 기능(KEDA, GPU Operator, Kueue, gVisor, Kata)</td></tr>
+        <tr><td>변경</td><td>Gateway API 구현체</td><td>2026년엔 구현체 경쟁으로 보류, 2027년엔 이미 쓰는 Cilium과 Istio로 확정</td></tr>
+        <tr><td>변경</td><td>키 관리 서비스 → 시크릿 관리</td><td>Vault에 ESO가 더해져 둘 다 "시크릿"을 다루므로 이름 변경</td></tr>
+      </tbody>
+    </table></div>
+    <p>이제 층마다 그 층의 CS 개념을 짚고, 원글의 기술을 하나씩 배치합니다. 표의 "같은 칸 관계·변화" 열에는 같은 칸의 다른 기술과의 관계(대체, 보완, 후속)와 이번에 바뀐 이유를 함께 적었습니다.</p>
+
+    <h2>클러스터 만들기: 인프라를 코드로</h2>
+    <p>쿠버네티스를 직접 구성하려면 먼저 서버에 컨트롤 플레인과 워커 노드를 설치하고, 인증서와 etcd를 준비해야 합니다. 이 층의 CS 개념은 <strong>멱등성</strong>(같은 작업을 여러 번 해도 결과가 같음)과 <strong>선언형 인프라</strong>(원하는 인프라 상태를 코드로 적고, 도구가 현재 상태와의 차이만 적용)입니다. 앞의 조정 루프가 인프라 층에서 반복되는 셈입니다. 클라우드의 관리형 쿠버네티스(EKS, AKS, GKE)를 쓰면 이 층의 상당 부분과 일부 칸의 기능을 클라우드가 대신합니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>기술</th><th>푸는 문제</th><th>CS 바탕</th><th>같은 칸 관계·변화</th></tr></thead>
+      <tbody>
+        <tr><td>kubeadm</td><td>컨트롤 플레인 구성과 워커 노드 참여를 표준 절차로</td><td>부트스트랩: 인증서 발급, etcd와 API 서버 기동, 노드 신뢰 맺기</td><td>가장 기본이 되는 공식 도구. kubespray가 내부에서 같은 일을 자동화</td></tr>
+        <tr><td>kubespray</td><td>여러 컨트롤 플레인 노드를 한 번에 구성</td><td>Ansible 플레이북의 멱등 실행</td><td>kubeadm 위에 자동화를 얹은 관계(보완)</td></tr>
+        <tr><td>Ansible</td><td>여러 서버에 같은 설정을 SSH로 적용</td><td>에이전트 없는 구성 관리, 멱등성</td><td>kubespray의 기반</td></tr>
+        <tr><td>Terraform</td><td>VM, 네트워크, 로드밸런서를 코드로 만들고 바꿈</td><td>선언형 IaC, 상태 파일과 plan(차이 계산) → apply</td><td>[유지] BSL 1.1로 바뀌어 오픈 소스라 부르기 어려운 면이 있지만, 사용자에게 차이가 없고 검증되어 2027년에도 유지. HCP Terraform 무료 플랜은 2026년 3월 31일 종료</td></tr>
+        <tr><td>OpenTofu</td><td>Terraform 라이선스 변경 이후의 오픈 소스 대안</td><td>Terraform과 같은 모델. HCL, 프로바이더, 상태 파일 대부분 호환</td><td>[알림] Terraform의 포크(대체 후보). MPL 2.0, CNCF 샌드박스, 자체 레지스트리</td></tr>
+        <tr><td>EKS, AKS, GKE</td><td>컨트롤 플레인 운영을 클라우드에 맡김</td><td>관리형 서비스</td><td>이 표의 직접 구성 도구 대신 쓰는 선택지. 다른 칸의 기능 일부가 내장되어 있을 수 있음</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>실행: 컨테이너를 실제로 돌리는 층</h2>
+    <p>스케줄러가 노드를 정하면, 그 노드의 kubelet이 <strong>CRI</strong>(Container Runtime Interface)라는 표준 인터페이스로 컨테이너 런타임에게 실행을 맡깁니다. 이 층의 CS 개념은 앞에서 본 <strong>namespace와 cgroup</strong>, 그리고 <strong>격리의 강도</strong>입니다. 일반 컨테이너는 커널을 공유하고, 샌드박스는 커널과의 접점을 줄이거나(사용자 공간 커널) 아예 커널을 따로 줍니다(경량 VM). GPU 같은 장치는 커널 드라이버와 장치 할당 API가 필요합니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>기술</th><th>푸는 문제</th><th>CS 바탕</th><th>같은 칸 관계·변화</th></tr></thead>
+      <tbody>
+        <tr><td>containerd</td><td>이미지를 받아 풀고 컨테이너를 실행·관리</td><td>CRI 구현, 그 아래 OCI 런타임(runc)이 namespace와 cgroup으로 프로세스 생성</td><td>쿠버네티스 1.24에서 Dockershim이 제거되며 별도 런타임이 필요해짐. CRI-O보다 구성이 단순하고 자료가 많아 선택. gVisor와 Kata도 containerd에 등록해 씀</td></tr>
+        <tr><td>CRI-O</td><td>쿠버네티스 전용 경량 CRI 런타임</td><td>CRI 구현</td><td>containerd의 대안(선택하지 않음)</td></tr>
+        <tr><td>Dockershim</td><td>쿠버네티스가 Docker 엔진을 런타임으로 쓰게 하던 중계 계층</td><td>어댑터</td><td>1.24에서 제거. 이후 Docker는 런타임이 아닌 빌드 도구로 남음</td></tr>
+        <tr><td>RuntimeClass</td><td>파드마다 다른 런타임을 고름</td><td>CRI 런타임 핸들러 선택</td><td><code>runtimeClassName</code>을 지정한 파드만 gVisor나 Kata로 격리 실행</td></tr>
+        <tr><td>gVisor</td><td>신뢰할 수 없는 코드가 호스트 커널을 건드리지 못하게</td><td>사용자 공간 커널이 시스템 콜을 대신 처리해 호스트 커널 노출면 축소(<code>runsc</code>)</td><td>[추가] VM 없이 가벼움. I/O가 많으면 성능 영향이 있어 사전 측정 권장. GKE Sandbox의 기반. Kata는 더 강한 격리로 보완 관계</td></tr>
+        <tr><td>Kata Containers</td><td>파드마다 커널을 따로 줘서 격리 강화</td><td>하드웨어 가상화: 파드마다 경량 VM</td><td>[추가] gVisor보다 격리가 강하고 무거움. 기본 VMM은 QEMU, 선택지로 Cloud Hypervisor, Firecracker, Dragonball. Firecracker는 빠르지만 devmapper 스냅샷터가 필요하고 GPU 직접 연결 불가. GKE microVM 샌드박스, AKS Pod Sandboxing, OpenShift sandboxed containers가 Kata 계열</td></tr>
+        <tr><td>QEMU, Cloud Hypervisor, Firecracker, Dragonball</td><td>Kata가 띄우는 VM을 실제로 만드는 VMM</td><td>KVM 기반 가상 머신 모니터</td><td>서로 대체 관계. 기능 폭(QEMU)과 가벼움(Firecracker) 사이의 선택</td></tr>
+        <tr><td>devmapper 스냅샷터</td><td>Firecracker에 블록 장치 형태로 컨테이너 파일 시스템 제공</td><td>리눅스 device mapper, containerd 스냅샷터</td><td>Firecracker를 쓸 때의 필수 조건</td></tr>
+        <tr><td>KubeVirt</td><td>VM 워크로드를 쿠버네티스에서 같이 운영</td><td>파드 안에서 KVM/QEMU로 VM 실행, VM을 CRD로 관리</td><td>VMware를 그대로 대체하는 것이 아니라 가상화를 쿠버네티스 방식으로 다시 구현. 복잡도가 높아 숙련된 조직에 적합. 2026년 11월 CNCF 졸업. 브로드컴의 VMware 인수 뒤 라이선스 변동으로 관심 증가</td></tr>
+        <tr><td>NVIDIA GPU Operator</td><td>GPU 노드마다 드라이버, 컨테이너 툴킷, 디바이스 플러그인, 모니터링을 설치·관리</td><td>오퍼레이터 패턴, 커널 드라이버 생명주기</td><td>[추가] 쿠버네티스 AI 적합성 항목 <code>driver_runtime_management</code>가 1.38부터 필수가 될 예정이라 칸 신설</td></tr>
+        <tr><td>DCGM Exporter</td><td>GPU 사용률, 메모리, 온도를 메트릭으로 노출</td><td>메트릭 수집</td><td>GPU Operator가 함께 설치. 관측 층의 Prometheus로 이어짐</td></tr>
+        <tr><td>DRA (Dynamic Resource Allocation)</td><td>GPU 같은 장치를 파드에 유연하게 할당</td><td>구조화된 자원 요청과 할당 API</td><td>1.34 GA. 지금은 디바이스 플러그인이 많지만 장치 할당은 DRA 중심으로 옮겨 갈 전망. 엔비디아 DRA 드라이버는 1.0 이전. 소비 용량(consumable capacity)은 1.38 GA 예정이고 GPU 메모리 한도 준수는 드라이버 몫(엔비디아는 알파)</td></tr>
+        <tr><td>MIG, 타임 슬라이싱, HAMi</td><td>GPU 한 장을 여러 파드가 나눠 씀</td><td>MIG: 하드웨어 분할(격리 강함). 타임 슬라이싱: 시간 나눠 쓰기(격리 없음). HAMi: 소프트웨어로 메모리 한도를 거는 가상화</td><td>서로 대체 관계. 격리 강도와 유연성 사이의 선택. HAMi는 스노우(SNOW) 사례가 CNCF 사례 연구로 공개</td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout info"><span class="label">왜 지금 샌드박스인가</span><p>AI 에이전트가 만든 코드는 누구도 검토하지 않은 코드입니다. 이것을 호스트 커널을 공유하는 일반 컨테이너에서 돌리면 노드 전체가 위험해질 수 있습니다. 쿠버네티스 AI 적합성 프로그램은 <code>workload_sandboxing</code>을 1.37에서 권장(SHOULD), 1.38부터 필수(MUST)로 두었습니다. 원글은 이 칸(파드 격리 런타임)과 AI 장의 Agent Sandbox(에이전트마다 샌드박스를 만들고 수명을 관리)를 구분하고, 쿠버네티스 밖 서비스인 E2B와 Docker Sandboxes는 범위에서 뺐습니다. CNCF에서는 Agent Substrate, OpenShell, gVisor가 AI 에이전트 실행 도구로 샌드박스 단계 프로젝트가 되었습니다.</p></div>
+
+    <h2>스케줄링과 확장: 언제, 몇 개를 띄울까</h2>
+    <p>쿠버네티스 기본 스케줄러는 파드를 하나씩 놓을 곳을 찾습니다. 두 가지 경우에 부족합니다. 하나는 <strong>여러 파드가 동시에 떠야만 의미가 있는 작업</strong>(분산 학습)이고, 다른 하나는 <strong>외부 이벤트에 맞춰 개수를 바꿔야 하는 작업</strong>입니다. CS로는 앞의 것이 <strong>갱 스케줄링</strong>(all-or-nothing 할당: 일부만 자원을 잡고 나머지를 기다리며 GPU를 놀리는 교착을 피함)과 <strong>입장 제어와 할당량</strong>(queue, quota) 문제이고, 뒤의 것은 메트릭을 보고 개수를 조정하는 또 하나의 <strong>제어 루프</strong>입니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>기술</th><th>푸는 문제</th><th>CS 바탕</th><th>같은 칸 관계·변화</th></tr></thead>
+      <tbody>
+        <tr><td>Kueue</td><td>팀별 할당량 안에서 작업을 줄 세우고, 자원이 모두 준비되면 한꺼번에 실행</td><td>작업 큐, 입장 제어, 갱 스케줄링</td><td>[추가] SIG Scheduling 하위 프로젝트. 갱 스케줄링이 AI 적합성 필수 항목이고, 적합성 저장소에 제출된 41개 제품 중 20개가 Kueue로 충족. 일반 배치에도 쓸 수 있어 칸 이름에 "배치"를 넣음. 1.0 이전(API v1beta2)</td></tr>
+        <tr><td>KEDA</td><td>메시지 큐 길이, Prometheus 메트릭 같은 외부 이벤트로 파드 수 조절, 요청이 없으면 0개까지</td><td>이벤트 기반 제어 루프, scale-to-zero</td><td>[추가] 내장 HPA와 함께 동작(보완). 2023년 8월 CNCF 졸업. AKS Automatic 기본 포함, OpenShift Custom Metrics Autoscaler의 기반, 우아한형제들의 초당 100만 건 로그 처리 사례. llm-d가 1.0에서 자체 오토스케일러를 deprecated로 바꾸고 KEDA를 채택, KServe도 0.15부터 연동. AI와 일반 워크로드가 함께 쓰므로 쿠버네티스 장에 배치</td></tr>
+        <tr><td>HPA</td><td>CPU 등 메트릭으로 파드 수 조절</td><td>메트릭 기반 제어 루프</td><td>쿠버네티스 내장. KEDA가 외부 이벤트를 HPA가 읽을 수 있는 메트릭으로 바꿔 줌</td></tr>
+        <tr><td>Knative</td><td>요청이 올 때만 띄우는 서버리스 실행</td><td>요청 기반 확장, scale-to-zero</td><td>[삭제] 2025년 9월 CNCF 졸업했지만, 자동 확장은 여러 워크로드의 공통 기능이라 KEDA 칸으로 대체. 이미 쓰는 곳은 계속 써도 됨</td></tr>
+        <tr><td>Karpenter</td><td>파드 수요에 맞춰 노드 자체를 늘리고 줄임</td><td>노드 수준 자동 확장</td><td>EKS에서 널리 쓰이지만 온프레미스용 운영 수준 프로바이더를 찾기 어려워 제외</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>네트워크: 패킷이 파드까지 가는 길</h2>
+    <p>요청 하나가 사용자에게서 파드까지 가는 길을 따라가면 네트워크 칸이 순서대로 나옵니다. 여러 클러스터 중 하나를 고르고(글로벌 로드밸런서, DNS), 클러스터 입구의 IP를 받고(L4 로드밸런서), HTTP 경로로 서비스를 고르고(Gateway API, L7 프록시), 파드 IP까지 패킷을 나르고(CNI), 서비스끼리의 통신은 메시가 가로챕니다. 컨트롤 플레인의 API 서버 앞에도 별도의 로드밸런서가 섭니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>기술</th><th>푸는 문제</th><th>CS 바탕</th><th>같은 칸 관계·변화</th></tr></thead>
+      <tbody>
+        <tr><td>HAProxy</td><td>여러 API 서버로 요청을 나누고, 하나가 죽어도 접근 유지</td><td>L4/L7 로드밸런싱, 헬스 체크로 단일 장애점 완화</td><td>컨트롤 플레인 고가용성용. 서비스 트래픽용 로드밸런서와는 다른 칸</td></tr>
+        <tr><td>CNI</td><td>파드에 IP를 주고 노드 사이로 패킷을 나르는 방법을 플러그인으로</td><td>표준 인터페이스, 오버레이 또는 라우팅</td><td>Calico, Cilium이 구현체</td></tr>
+        <tr><td>Calico</td><td>파드 네트워크와 네트워크 정책</td><td>BGP로 파드 경로를 라우터에 광고, iptables 또는 eBPF·XDP 데이터 경로</td><td>Cilium의 대안. 원글은 시스템 변경이 어렵거나 검증된 구성을 원하면 Calico를 권함(Cilium은 추적이 어렵고 커널 버전 요구가 있음)</td></tr>
+        <tr><td>Cilium</td><td>파드 네트워크, 관측, L2 로드밸런서, 클러스터 간 메시까지</td><td>eBPF로 커널 안에서 패킷 처리, XDP로 드라이버 단계 처리</td><td>Calico의 대안. kube-proxy(iptables, ipvs)를 대체. [변경] 2027년부터 Gateway API 구현체</td></tr>
+        <tr><td>kube-proxy, iptables, ipvs</td><td>Service 가상 IP로 온 패킷을 실제 파드로 보냄</td><td>커널 NAT 규칙(iptables), 커널 L4 로드밸런서(ipvs)</td><td>Cilium의 eBPF 경로가 대체하는 대상</td></tr>
+        <tr><td>Gateway API</td><td>클러스터 밖 요청을 호스트와 경로로 서비스에 연결</td><td>L4/L7 라우팅을 역할별로 나눈 표준 API(인프라 담당, 클러스터 운영자, 앱 개발자)</td><td>Ingress의 후속 표준. 2023년 10월 GA, v1.7.0은 2026년 10월. [변경] 이미 쓰는 Cilium과 Istio를 구현체로 확정. 새 구성 요소를 따로 운영하지 않아도 되기 때문. v1.4 시험에서 Core 7개는 7종 모두, Extended 13개 중 Istio 13개, Cilium 12개 통과</td></tr>
+        <tr><td>Ingress NGINX</td><td>Ingress API 구현, 가장 널리 쓰인 인그레스 컨트롤러</td><td>NGINX 리버스 프록시</td><td>[삭제] 지원 종료와 보안 업데이트 중단으로 제외. Gateway API 구현체로 대체</td></tr>
+        <tr><td>NGINX Gateway Fabric</td><td>NGINX 엔진으로 Gateway API 구현</td><td>리버스 프록시</td><td>Ingress NGINX에서 옮기거나 교육용으로 유용한 구현체(대체 후보)</td></tr>
+        <tr><td>GAIE</td><td>AI 추론 요청을 모델과 서버 상태에 맞춰 라우팅</td><td>Gateway API 확장</td><td>Istio는 GAIE 1.5 적합성 통과, Cilium은 1.21 사전 릴리스에서 베타. AI 장과 이어지는 지점</td></tr>
+        <tr><td>MetalLB</td><td>온프레미스에서 LoadBalancer 타입 Service에 외부 IP 부여</td><td>L2 모드는 ARP로 IP 소유를 알림, L3 모드는 BGP로 경로 광고</td><td>클라우드의 로드밸런서가 없는 환경을 메움. v0.13.2부터 IP 풀과 모드를 CRD로 설정</td></tr>
+        <tr><td>k8gb</td><td>여러 클러스터 중 살아 있는 곳으로 사용자를 보냄</td><td>DNS 기반 글로벌 서버 로드밸런싱(GSLB)</td><td>MetalLB가 클러스터 하나의 입구라면, k8gb는 클러스터 여러 개 사이의 선택(보완). 하이브리드 클라우드 구성</td></tr>
+        <tr><td>Istio</td><td>서비스 사이 트래픽 제어, mTLS, 관측</td><td>서비스 메시: 프록시가 통신을 가로채 L7 기능 제공</td><td>[변경] 2027년부터 Gateway API 구현체도 겸함. VirtualService, ServiceEntry 같은 자체 CRD 사용</td></tr>
+        <tr><td>Envoy</td><td>Istio의 데이터 경로가 되는 프록시</td><td>L4/L7 프록시</td><td>Istio의 부품</td></tr>
+        <tr><td>Ambient Mesh, ztunnel</td><td>파드마다 붙던 사이드카 프록시의 CPU·메모리 부담</td><td>노드당 데몬(ztunnel, 제로 트러스트 터널)이 L4 암호화를 담당</td><td>사이드카 방식의 후속(2024년 GA). 같은 Istio 안의 다른 배포 모드</td></tr>
+        <tr><td>Kiali</td><td>서비스 사이 트래픽 흐름을 그림으로</td><td>메시 텔레메트리 시각화</td><td>Istio 보완 도구</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>보안: 사람, 서비스, 비밀, 실행을 지키는 층</h2>
+    <p>보안 칸은 앞의 세 질문 순서로 읽으면 정리됩니다. <strong>사람이 클러스터에 들어올 때</strong>(접근 제어, 인증과 인가), <strong>서비스끼리 서로를 믿을 때</strong>(인증서), <strong>비밀값을 다룰 때</strong>(시크릿 관리), <strong>실행 중에 이상한 일이 생길 때</strong>(런타임 보안, 정책).</p>
+
+    <h3>사람의 접근: 인증, 인가, 감사</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>기술</th><th>푸는 문제</th><th>CS 바탕</th><th>같은 칸 관계·변화</th></tr></thead>
+      <tbody>
+        <tr><td>Teleport</td><td>서버, DB, 쿠버네티스 접근을 한 곳에서 통제하고 누가 무엇을 했는지 기록</td><td>신원 기반 접근 프록시, 짧은 수명의 인증서, 세션 감사 기록</td><td>RBAC만으로는 규칙 관리가 어렵고 감사 기록이 남지 않는 점을 보완. 쿠버네티스에 익숙하지 않은 사용자의 실수 방지와 기록 목적으로 유지. 소스는 AGPL v3.0, 16 버전부터 Community Edition 바이너리는 직원 100명 미만이면서 연 매출 1,000만 달러 미만 조직만 무료</td></tr>
+        <tr><td>RBAC</td><td>사용자와 서비스 계정에 허용할 동작을 역할로 정의</td><td>역할 기반 접근 제어(인가)</td><td>쿠버네티스 내장. 규칙을 개별로 관리하기 어려워 Teleport, Keycloak과 함께 씀</td></tr>
+        <tr><td>Keycloak</td><td>회사 계정 하나로 클러스터와 여러 도구에 로그인</td><td>SSO, OIDC/SAML 페더레이션, 외부 IdP(예: Google 계정) 연동</td><td>인증 담당. 인가는 LDAP 그룹과 RBAC로 이어짐(보완)</td></tr>
+        <tr><td>LDAP</td><td>조직의 사용자와 그룹 정보를 조회</td><td>디렉터리 프로토콜</td><td>Keycloak과 함께 단계별 권한 관리</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>서비스의 신뢰: 인증서</h3>
+    <p>HTTPS와 mTLS(서로 인증서를 확인하는 TLS)는 <strong>PKI</strong>(인증 기관이 서명한 인증서로 신원을 증명하는 체계) 위에서 돕니다. 인증서는 만료되므로, 발급과 갱신을 사람이 하면 언젠가 놓치고 장애가 납니다. 그래서 인증서도 "원하는 상태"로 선언하고 루프가 갱신하게 합니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>기술</th><th>푸는 문제</th><th>CS 바탕</th><th>같은 칸 관계·변화</th></tr></thead>
+      <tbody>
+        <tr><td>cert-manager</td><td>TLS 인증서 발급과 자동 갱신</td><td>PKI, ACME 프로토콜(도메인 소유를 자동으로 증명해 공개 인증서 발급), 조정 루프</td><td>[추가] <code>Certificate</code> 리소스로 선언하면 ACME(Let's Encrypt), 사설 CA, Vault에서 받아 Secret에 저장. Gateway API에서는 애너테이션으로 리스너별 인증서 생성. 직접 구성 클러스터에는 클라우드 인증서 서비스(GKE Certificate Manager, AKS Key Vault 연동)가 없어 필요. KServe, Kubeflow, Cluster API가 웹훅 인증서 때문에 설치 조건으로 둠. 운영 환경 사용 58%(CNCF 2026년 1월 조사), 2024년 졸업. 널리 쓰이는데 한 번도 표준에 없어 칸 신설</td></tr>
+        <tr><td>Let's Encrypt</td><td>무료 공개 인증서</td><td>ACME 인증 기관</td><td>cert-manager의 발급처 중 하나</td></tr>
+        <tr><td>Pod Certificates</td><td>파드 간 mTLS용 워크로드 인증서를 쿠버네티스 API로 발급</td><td>워크로드 신원, mTLS</td><td>1.37 GA. ACME 공개 인증서는 범위 밖이라 cert-manager를 대체하지 않음(보완). cert-manager를 서명자로 쓰는 설계는 제안 단계</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>비밀값: 시크릿 관리</h3>
+    <p>쿠버네티스 Secret은 이름과 달리 <strong>base64로 인코딩</strong>되었을 뿐 암호화가 아닙니다. 저장 시 암호화를 켜지 않으면 etcd와 그 백업에 평문으로 남습니다. CS로는 <strong>봉투 암호화</strong>(데이터를 데이터 키로 암호화하고, 데이터 키를 외부 키 관리 서비스의 마스터 키로 다시 암호화)와 <strong>최소 권한</strong>, 그리고 비밀값의 <strong>수명</strong>(짧을수록 유출 피해가 작음) 문제입니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>기술</th><th>푸는 문제</th><th>CS 바탕</th><th>같은 칸 관계·변화</th></tr></thead>
+      <tbody>
+        <tr><td>Vault</td><td>비밀번호, API 키, 인증서를 중앙에서 저장하고 접근을 통제</td><td>암호화 저장소, 접근 정책, 감사, 동적 시크릿(요청 때마다 수명이 짧은 자격 증명 생성)</td><td>[변경] 칸 이름이 "키 관리 서비스"에서 "시크릿 관리"로. 2023년 8월 BSL 1.1로 바뀌었지만 일반 사용자에게 차이가 없고 국내 사례가 많아 유지. 장기적으로 동적 시크릿으로 전환 권장. HashiCorp를 인수한 IBM이 HCP Vault Secrets를 2026년 7월 1일 종료</td></tr>
+        <tr><td>External Secrets Operator (ESO)</td><td>Vault나 클라우드 시크릿 저장소의 값을 쿠버네티스 Secret으로 동기화</td><td>오퍼레이터, 조정 루프. GitOps 저장소에는 참조만 커밋</td><td>[추가] Vault만 있던 칸에 추가(보완). 평문 시크릿이 Git에 남지 않게 함. 다만 가져온 값도 Secret이 되어 etcd에 남으므로 저장 시 암호화, RBAC 최소화, 감사 로그가 함께 필요. kt cloud는 Vault, ESO, CSI 드라이버를 인프라 표준으로 채택</td></tr>
+        <tr><td>OpenBao</td><td>Vault 라이선스 변경 이후의 오픈 소스 대안</td><td>Vault와 같은 모델</td><td>[알림] BSL 전 Vault 코드에서 시작한 포크(대체 후보). MPL 2.0, OpenSSF 샌드박스. Fermilab, NVIDIA, SAP 도입. GitLab이 2026년 10월 OpenBao 기반 Secrets Manager 출시. 공식 이전 절차는 Vault 1.14.1에서만 시험되어, 그 이후 버전이면 새 클러스터로 옮기는 방식을 고려. Vault Secrets Operator를 쓰면 ESO나 CSI로 바꿔야 함. 그림에는 넣지 않고 본문에서 소개</td></tr>
+        <tr><td>etcd</td><td>쿠버네티스의 모든 상태 저장</td><td>Raft 합의 키-값 저장소</td><td>Secret이 실제로 저장되는 곳이라 암호화 대상</td></tr>
+        <tr><td>KMS v2</td><td>etcd에 저장되는 Secret을 외부 키 관리 서비스로 암호화</td><td>봉투 암호화</td><td>1.29 GA. ESO와 함께 켜야 하는 기본 방어</td></tr>
+        <tr><td>Secrets Store CSI Driver, Vault Agent Injector</td><td>Secret 오브젝트를 만들지 않고 파드에 파일로 직접 전달</td><td>CSI 볼륨 마운트, 사이드카 주입</td><td>etcd에 남지 않게 하는 방식으로 권장(ESO의 대안 경로)</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>실행 중 보안과 정책</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>기술</th><th>푸는 문제</th><th>CS 바탕</th><th>같은 칸 관계·변화</th></tr></thead>
+      <tbody>
+        <tr><td>Falco</td><td>실행 중인 컨테이너의 이상 행동(예상 밖 셸 실행, 민감 파일 접근)을 실시간 탐지</td><td>커널의 시스템 콜 이벤트를 규칙으로 검사</td><td>2024년 2월 CNCF 졸업. 사용 편의보다 안정성과 기능에 초점. 막는 것이 아니라 탐지하고 알리는 도구라 샌드박스(격리)와 보완 관계</td></tr>
+        <tr><td>Kyverno</td><td>리소스를 만들 때 규칙 검사와 자동 수정</td><td>admission 단계 정책 엔진</td><td>[알림] 2026년 3월 졸업. 검사는 1.30 GA ValidatingAdmissionPolicy, 변경은 1.36 GA MutatingAdmissionPolicy로 내장 처리가 가능해져 정책 칸을 따로 두지 않고, 내장 기능이 부족할 때의 선택지로 소개. 1.20에 기존 정책 API와 호환되지 않는 변경이 있음</td></tr>
+        <tr><td>ValidatingAdmissionPolicy, MutatingAdmissionPolicy</td><td>외부 웹훅 없이 API 서버 안에서 정책 검사와 수정</td><td>CEL 식으로 쓰는 내장 admission 정책</td><td>Kyverno 같은 외부 정책 엔진을 상당 부분 대체하는 내장 기능</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>저장과 데이터: 상태를 어디에 두나</h2>
+    <p>컨테이너는 언제든 사라질 수 있게 만들지만, 데이터는 사라지면 안 됩니다. 이 층의 CS 개념은 <strong>분산 스토리지</strong>(복제나 이레이저 코딩으로 디스크와 서버 장애를 견딤), <strong>내용 주소 저장</strong>(이미지 레이어를 해시로 식별해 중복 없이 저장하고 변조를 검출), 그리고 <strong>분산 로그</strong>(순서가 보장된 이벤트를 여러 노드에 복제)입니다. 오브젝트, 블록, 파일 스토리지의 차이는 <a href="../storage-block-file-object/">스토리지 글</a>에서 자세히 다뤘습니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>기술</th><th>푸는 문제</th><th>CS 바탕</th><th>같은 칸 관계·변화</th></tr></thead>
+      <tbody>
+        <tr><td>Rook</td><td>쿠버네티스에서 분산 스토리지를 설치하고 운영</td><td>오퍼레이터 패턴</td><td>Ceph를 쿠버네티스 방식으로 관리하는 층(보완)</td></tr>
+        <tr><td>Ceph</td><td>블록과 오브젝트 스토리지를 한 시스템으로</td><td>분산 스토리지, 복제와 이레이저 코딩, 데이터 배치 알고리즘</td><td>Longhorn보다 무겁지만 블록과 오브젝트를 모두 제공. LGPL 2.1 or 3.0</td></tr>
+        <tr><td>Longhorn</td><td>쿠버네티스용 블록 스토리지</td><td>복제 블록 볼륨</td><td>Rook과 Ceph의 대안. 블록만 제공</td></tr>
+        <tr><td>Velero</td><td>클러스터 리소스와 볼륨을 백업하고 복원</td><td>스냅샷, 백업과 복구</td><td>장애 복구와 클러스터 이전. 스토리지 복제와 달리 "과거 시점"으로 돌아가게 함(보완)</td></tr>
+        <tr><td>Harbor</td><td>컨테이너 이미지와 차트를 사내에 저장하고 배포</td><td>OCI 레지스트리, 내용 주소 저장, 공급망 보안</td><td>가장 널리 쓰이는 사내 레지스트리. 클라우드 레지스트리와 동기화. 2.8부터 ChartMuseum 지원을 끝내고 OCI 표준 차트 관리로 바뀌어 메타데이터 부담이 줄고 성능이 향상</td></tr>
+        <tr><td>ChartMuseum</td><td>Helm 차트 저장소</td><td>HTTP 차트 저장소</td><td>[종료] Harbor 2.8에서 지원 종료, OCI 방식으로 대체</td></tr>
+        <tr><td>Trivy</td><td>이미지 안 패키지의 알려진 취약점 검사</td><td>취약점 데이터베이스 대조</td><td>Harbor에 번들</td></tr>
+        <tr><td>Cosign, Notation</td><td>이미지와 차트가 진짜 우리가 만든 것인지 서명과 검증</td><td>디지털 서명, 공급망 보안</td><td>서로 대체 관계의 서명 도구. OCI 차트에도 사용</td></tr>
+        <tr><td>Strimzi</td><td>쿠버네티스에서 Kafka 클러스터, 토픽, 사용자를 운영</td><td>오퍼레이터 패턴</td><td>CRD로 롤링 업데이트, 스케일링, Kafka Connect, MirrorMaker까지 관리</td></tr>
+        <tr><td>Apache Kafka</td><td>서비스 사이 이벤트를 유실 없이 전달하고 다시 읽기</td><td>분산 append-only 로그, 파티션 복제</td><td>장애 시 재처리와 정합성 보장. KEDA가 큐 길이를 보고 소비자 수를 조절하는 짝</td></tr>
+        <tr><td>ClickHouse</td><td>로그와 메트릭을 대량으로 저장하고 수 초 안에 분석</td><td>컬럼 기반 OLAP DBMS</td><td>Prometheus와 Grafana의 장기 저장소, Kafka 연계 파이프라인, 이상 탐지로 확장. 컬럼 저장이 왜 분석에 빠른지는 <a href="../data-format-parquet/">데이터 포맷 1편</a>과 같은 원리</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>배포 흐름과 사용성: 코드가 클러스터에 닿기까지</h2>
+    <p>코드가 운영 환경에 닿는 길은 <strong>빌드</strong>(이미지 만들기), <strong>CI</strong>(테스트하고 이미지를 레지스트리에 올리기), <strong>CD</strong>(클러스터에 반영하기) 순서입니다. CS로는 이미지의 <strong>레이어와 캐시</strong>(바뀐 층만 다시 빌드), 그리고 CD에서 다시 등장하는 <strong>조정 루프</strong>입니다. GitOps는 Git 저장소를 원하는 상태의 원천으로 삼아, 클러스터를 Git과 계속 같게 맞추는 방식입니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>기술</th><th>푸는 문제</th><th>CS 바탕</th><th>같은 칸 관계·변화</th></tr></thead>
+      <tbody>
+        <tr><td>Docker</td><td>컨테이너 이미지 빌드</td><td>레이어 파일 시스템, 내용 주소 레이어, 빌드 캐시</td><td>쿠버네티스 런타임에서는 빠졌지만 빌드 도구로 계속 사용. v23.0부터 BuildKit이 기본이 되어 빌드 속도와 캐시 효율이 좋아져 유지</td></tr>
+        <tr><td>BuildKit</td><td>빌드 단계를 병렬로 실행하고 캐시 재사용</td><td>의존 관계 그래프 기반 병렬 빌드</td><td>Docker의 기본 빌더</td></tr>
+        <tr><td>Podman</td><td>데몬과 루트 권한 없이 컨테이너 빌드와 실행</td><td>rootless 컨테이너(사용자 namespace)</td><td>Docker의 대체 후보로 거론되지만, 원글은 BuildKit 개선을 근거로 Docker 유지</td></tr>
+        <tr><td>GitHub Actions</td><td>저장소 이벤트로 빌드와 테스트 실행</td><td>이벤트 기반 파이프라인</td><td>공개 저장소 무료, 비공개 저장소는 월 12달러 상당(리눅스 표준 러너 약 2,000분)까지 무료</td></tr>
+        <tr><td>Jenkins</td><td>설치형 CI/CD 서버</td><td>파이프라인을 코드(Jenkinsfile)로 관리</td><td>가장 오래 널리 쓰인 오픈 소스. 플러그인과 쿠버네티스 연동이 풍부</td></tr>
+        <tr><td>GitLab CI/CD</td><td>GitLab에 내장된 CI/CD</td><td>Pipeline과 Job 구성</td><td>설치형 오픈 소스 버전에서도 사용. Auto DevOps, Auto Monitoring 제공. 세 CI 도구는 저장소와 운영 방식에 따라 고르는 대체 관계</td></tr>
+        <tr><td>Argo CD</td><td>Git에 적힌 원하는 상태를 클러스터에 맞추고 유지</td><td>GitOps, 조정 루프, 차이 감지</td><td>CD 담당. 설정 변경만으로 빠른 배포와 롤백. Argo Rollouts(점진 배포), Argo CD Notifications(알림)로 확장</td></tr>
+        <tr><td>Helm</td><td>여러 YAML을 패키지(차트)로 묶고 값만 바꿔 설치, 업그레이드, 롤백</td><td>템플릿, 릴리스 이력 관리</td><td>Helm 4(2025년 11월)부터 Server-Side Apply 기반 배포와 리소스 감시 강화. OCI 레지스트리에서 차트를 직접 받음. OCI 차트는 자체 검색 메타데이터가 없어 <code>helm search</code>는 ArtifactHub에서만</td></tr>
+        <tr><td>ArtifactHub</td><td>공개 차트 검색</td><td>메타데이터 색인</td><td>Helm OCI 차트 검색처</td></tr>
+        <tr><td>Headlamp</td><td>웹 UI로 여러 클러스터를 보고 다루기</td><td>쿠버네티스 API 클라이언트</td><td>2025년 Kubernetes SIG UI 공식 프로젝트. 플러그인(Minikube, Karpenter 등), AI 어시스턴트, 데스크톱과 클러스터 내 배포 지원. Apache 2.0</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>관측: 무슨 일이 일어나는지 보는 층</h2>
+    <p>분산 시스템에서는 문제가 한 곳에서 보이지 않습니다. 관측은 네 가지 신호로 나눕니다. <strong>메트릭</strong>(시간에 따른 숫자, 시계열 DB), <strong>로그</strong>(사건 기록, 텍스트 검색), <strong>트레이스</strong>(요청 하나가 여러 서비스를 거친 경로, 인과 관계), <strong>프로파일</strong>(코드의 어느 함수가 CPU와 메모리를 쓰는지, 샘플링). 이번 판의 큰 흐름은 도구마다 다른 에이전트를 깔던 방식에서 <strong>OpenTelemetry라는 표준 수집 형식</strong>으로 모이는 것입니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>기술</th><th>푸는 문제</th><th>CS 바탕</th><th>같은 칸 관계·변화</th></tr></thead>
+      <tbody>
+        <tr><td>OpenTelemetry</td><td>로그, 트레이스, 메트릭, 프로파일을 한 형식으로 수집, 가공, 전달</td><td>벤더 중립 표준 프로토콜(OTLP), Collector 파이프라인</td><td>2026년 CNCF 신규 졸업. 각 저장소(Prometheus, Tempo, Pyroscope) 앞단의 공통 수집 층(보완)</td></tr>
+        <tr><td>Prometheus</td><td>메트릭 수집과 저장, 질의</td><td>pull 방식 수집, 시계열 DB, 레이블 기반 질의</td><td>CNCF 두 번째 졸업 프로젝트, 쿠버네티스 모니터링의 사실상 표준. 3.0부터 원격 읽기·쓰기 개선과 OpenTelemetry 메트릭 직접 적재</td></tr>
+        <tr><td>Alertmanager</td><td>Prometheus 경보 전달</td><td>경보 묶기와 라우팅</td><td>Prometheus 데이터로만 경보 가능. 여러 소스를 쓰면 Grafana 경보가 대안</td></tr>
+        <tr><td>Fluent Bit</td><td>노드의 로그를 적은 자원으로 수집해 전송</td><td>로그 포워더, 입력 플러그인</td><td>가벼운 기본 선택. 대량 전송이 필요하면 Vector</td></tr>
+        <tr><td>Datadog Vector</td><td>대량 로그 전송</td><td>ARC: 받는 쪽 응답 시간을 보고 동시 요청 수를 자동 조절(TCP 혼잡 제어와 비슷한 생각)</td><td>Fluent Bit의 대안</td></tr>
+        <tr><td>OpenSearch</td><td>로그 전문 검색과 분석</td><td>역색인(Apache Lucene)</td><td>Elasticsearch에서 갈라진 프로젝트로 Apache 2.0을 유지한 것이 강점. Dashboards는 Kibana 파생. 짧은 기간 로그는 OpenSearch, 긴 기간은 Loki에 두는 혼합 전략</td></tr>
+        <tr><td>Elasticsearch, Kibana</td><td>로그 검색과 시각화</td><td>역색인</td><td>OpenSearch와 OpenSearch Dashboards의 원본</td></tr>
+        <tr><td>Loki</td><td>오래 보관할 로그를 싸게 저장</td><td>본문이 아니라 레이블만 색인</td><td>검색은 느리지만 저장 비용이 낮아 OpenSearch를 보완</td></tr>
+        <tr><td>Tempo</td><td>요청 경로를 따라 병목과 오류 찾기</td><td>분산 트레이싱. 태그를 색인하지 않고 Trace ID로만 저장해 비용 절감</td><td>상세 추적은 스팬을 직접 추가해야 함. AGPL-3.0</td></tr>
+        <tr><td>Pyroscope</td><td>운영 중 코드의 CPU, 메모리, I/O 사용을 계속 기록</td><td>지속적 프로파일링(스택 샘플링)</td><td>2021년 Pyroscope와 2022년 Grafana Labs의 Phlare가 합쳐짐. AGPL-3.0</td></tr>
+        <tr><td>Grafana</td><td>메트릭, 로그, 트레이스, 프로파일을 한 화면에서 보고 서로 잇기</td><td>데이터 소스 통합, 상관 분석, 임계치 경보</td><td>시각화의 사실상 표준. BigQuery, PostgreSQL 같은 데이터 소스도 연결. AGPL-3.0</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>AI 장으로 이어지는 것들</h2>
+    <p>원글의 AI 장은 별도 글로 나오고 이 글의 범위 밖이지만, 쿠버네티스 장 곳곳에 연결 고리로 등장한 이름들이 있습니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>기술</th><th>무엇인가</th><th>쿠버네티스 장과의 연결</th></tr></thead>
+      <tbody>
+        <tr><td>Kubernetes AI Conformance</td><td>쿠버네티스가 AI 워크로드를 제대로 돌릴 수 있는지 확인하는 적합성 프로그램</td><td>가속기 드라이버 관리, 워크로드 샌드박스, 갱 스케줄링을 필수 항목으로 두어 이번 칸 추가의 근거가 됨</td></tr>
+        <tr><td>Kubeflow</td><td>모델 학습과 MLOps 플랫폼</td><td>[삭제] 쿠버네티스 장에서 AI 장으로 이동. 2026년 CNCF 신규 졸업</td></tr>
+        <tr><td>KServe</td><td>모델 추론 서빙</td><td>KEDA 연동(0.15부터, 0.21에서 LLMInferenceService에 직접 설정), cert-manager 필요</td></tr>
+        <tr><td>llm-d</td><td>분산 LLM 추론 서빙</td><td>1.0(2026년 10월)에서 자체 오토스케일러를 deprecated로 바꾸고 KEDA 채택</td></tr>
+        <tr><td>GAIE</td><td>추론 요청 라우팅을 위한 Gateway API 확장</td><td>Istio와 Cilium의 Gateway API 구현이 지원</td></tr>
+        <tr><td>Agent Sandbox, Agent Substrate, OpenShell</td><td>AI 에이전트 실행 환경</td><td>샌드박스 런타임 칸(gVisor, Kata) 위에서 동작. E2B, Docker Sandboxes는 쿠버네티스 밖이라 범위 밖</td></tr>
+        <tr><td>MCP</td><td>에이전트가 외부 도구와 데이터에 연결하는 프로토콜</td><td>AI 장 설명에 등장</td></tr>
+      </tbody>
+    </table></div>
+    <p>정리</p>
+    <div class="summary"><ul>
+      <li>쿠버네티스는 컨테이너가 수천 개로 늘어 사람이 배치와 복구를 할 수 없게 되면서, 원하는 상태를 선언하면 조정 루프가 유지하는 방식으로 나왔습니다.</li>
+      <li>바탕은 운영체제의 namespace와 cgroup(격리와 자원 제한), 분산 시스템의 etcd 합의와 조정 루프, 네트워크의 계층별 라우팅과 프록시, 보안의 인증, 인가, PKI입니다.</li>
+      <li>생태계는 클러스터 만들기, 컨트롤 플레인, 실행, 스케줄링과 확장, 네트워크, 저장과 데이터, 배포 흐름의 일곱 층과, 모든 층을 가로지르는 보안과 관측으로 나눠 볼 수 있습니다.</li>
+      <li>2027년판의 변화는 Ingress NGINX 제외와 Gateway API 확정, Knative를 KEDA로, Kubeflow를 AI 장으로 옮긴 것, 그리고 인증서, 가속기, 작업 큐, 샌드박스 칸 추가입니다.</li>
+      <li>제품은 해마다 바뀌어도 칸과 그 밑의 CS 문제는 오래 갑니다.</li>
+    </ul></div>
+
+    <h3>참고 자료</h3>
+    <ul>
+      <li><a href="https://yozm.wishket.com/magazine/detail/4066/">요즘IT: 2027년 쿠버네티스 표준 아키텍처 (조훈, 심근우, 문성주, 이성민)</a></li>
+      <li><a href="https://kubernetes.io/docs/concepts/architecture/">Kubernetes: Cluster Architecture</a></li>
+      <li><a href="https://landscape.cncf.io/">CNCF Landscape</a></li>
+      <li><a href="https://gateway-api.sigs.k8s.io/">Gateway API</a></li>
+    </ul>
+  </main>
+  <footer class="site-footer">naelog · dev</footer>
+  <script src="../../assets/edit.js"></script>
+</body>
+</html>

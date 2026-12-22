@@ -1,0 +1,372 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Reading the 2027 Kubernetes standard architecture through CS: why it was needed, and where each tool fits · naelog</title>
+  <meta name="description" content="The tools in Yozm IT's 2027 Kubernetes standard architecture, reread through the CS foundations of operating systems, networking, distributed systems and security. From why Kubernetes became necessary, to placing every technology in the article by layer, how it differs from others in the same slot, and why it was dropped or added this year." />
+  <!-- 홈 목록에 쓰이는 정보 -->
+  <meta name="post:log" content="dev" />
+  <meta name="post:date" content="2026-12-13" />
+  <meta name="post:updated" content="2026-12-22" />
+  <meta name="post:category" content="AI Infra" />
+  <meta name="post:tags" content="Kubernetes, Cloud native, CNCF, Architecture" />
+  <link rel="stylesheet" href="../../../assets/naedevlog.css" />
+  <link rel="alternate" hreflang="ko" href="../../../posts/kubernetes-standard-architecture-2027/" />
+  <script src="../../../assets/site.js"></script>
+  <style>
+    /* 설명이 긴 표는 칸 안에서 줄바꿈한다 */
+    .table-wrap td:not(.num) { white-space: normal; min-width: 7em; }
+    .table-wrap th { white-space: nowrap; }
+    .table-wrap td:first-child { white-space: nowrap; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <header class="site-header"><div class="inner">
+    <a class="logo" href="../../">naelog</a>
+    <nav class="nav">
+      <a href="../../dev/" aria-current="page">dev</a>
+      <a href="../../book/">book</a>
+      <a href="../../scrap/">scrap</a>
+    </nav>
+  </div></header>
+
+  <main class="wrap">
+    <div class="category">AI Infra</div>
+    <h1>Reading the 2027 Kubernetes standard architecture through CS: why it was needed, and where each tool fits</h1>
+    <p class="lead">The Kubernetes ecosystem map holds dozens of tools, and memorizing names alone gets you lost fast. Re-place each tool by which problem it solves, in operating systems, networking, distributed systems or security, and you can tell where even an unfamiliar tool belongs.</p>
+    <div class="post-meta">
+      <span>2026.12.13</span><span class="dot"></span><span>28 min</span>
+      <span class="tag">Kubernetes</span><span class="tag">Cloud native</span><span class="tag">CNCF</span><span class="tag">Architecture</span>
+    </div>
+
+    <a class="source" href="https://yozm.wishket.com/magazine/detail/4066/" target="_blank" rel="noopener">
+      <span class="source-title">2027 Kubernetes Standard Architecture (in Korean)</span>
+      <span class="source-by">Hoon Jo (조훈), 심근우, 문성주, 이성민 · Yozm IT, December 2026</span>
+      <span class="source-url">yozm.wishket.com/magazine/detail/4066</span></a>
+
+    <h2>How work was done before Kubernetes</h2>
+    <p>The way to run a single service has gone through three stages.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Era</th><th>How it worked</th><th>Limits</th></tr></thead>
+      <tbody>
+        <tr><td>Physical servers</td><td>Install an OS on a server; a person logs in, installs packages and runs the app</td><td>Each server's configuration drifts a little (configuration drift). Put several apps on one server and library versions clash; one app eating all CPU or memory kills its neighbors. Adding servers takes weeks</td></tr>
+        <tr><td>Virtual machines</td><td>A hypervisor splits one server into several VMs, each running its own OS</td><td>Better isolation, but every VM carries a whole OS, so it's heavy and slow to boot. "What's installed inside the VM" is still managed by people and scripts</td></tr>
+        <tr><td>Containers</td><td>Bundle the app and its dependencies into one image and run it as an isolated process on a shared kernel</td><td>Light and identical everywhere, but with hundreds or thousands of containers, people can't decide which server each goes on, who restarts it when it dies, or how they find each other</td></tr>
+      </tbody>
+    </table></div>
+    <p>Kubernetes was created to automate the last row's problem: <strong>spreading many containers across many servers and keeping them in the desired state</strong>. Google released it in 2014 based on its experience with its internal Borg system, and it's now managed by the CNCF (Cloud Native Computing Foundation).</p>
+
+    <h2>The CS foundations Kubernetes stands on</h2>
+    <p>Kubernetes and the tools around it aren't new magic; they combine four bundles of old CS concepts. Grasp these four first, and most of the tools that follow read as "an implementation of this concept".</p>
+
+    <h3>Operating systems: isolation and resource limits</h3>
+    <p>A container isn't a virtual machine; it's a <strong>Linux process</strong>. Two kernel features put the process in a box. <strong>Namespaces</strong> split the world the process sees (its own process list, network and filesystem). <strong>cgroups</strong> limit how much CPU and memory it can use. So containers are far lighter than VMs, but all containers <strong>share one host kernel</strong>. That means a kernel vulnerability can break out of the box, and the sandbox runtimes later in this post fill that gap. Deciding which container goes on which server is a <strong>scheduling</strong> problem: OS CPU scheduling widened to cluster scale.</p>
+
+    <h3>Distributed systems: desired state and reconciliation loops</h3>
+    <p>Kubernetes' most important idea is <strong>declarative desired state and the reconciliation loop</strong>. A user writes a desired state like "keep 3 of this app running" to the API server, and that state is stored in <strong>etcd</strong> (a key-value store that uses the Raft consensus algorithm to keep the same value across nodes). Controllers endlessly compare "desired state" with "actual state" and act to close the gap: restart one that died, remove extras.</p>
+    <figure class="figure">
+      <svg viewBox="0 0 700 200" role="img" aria-label="Reconciliation loop: compare desired and actual state and repeatedly act to close the gap" font-family="Pretendard Variable, Pretendard, sans-serif">
+        <!-- 강조 #3182f6 / 보조 #90c2ff / 회색 #b0b8c1 / 박스 fill #fff stroke #e5e8eb / 글씨 #191f28 #4e5968 #8b95a1 -->
+        <defs><marker id="rec-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#b0b8c1"></path></marker></defs>
+        <rect x="20" y="30" width="190" height="64" rx="10" fill="#fff" stroke="#d1d6db"></rect>
+        <text x="115" y="56" fill="#191f28" font-size="14" font-weight="700" text-anchor="middle">Desired state</text>
+        <text x="115" y="78" fill="#4e5968" font-size="12" text-anchor="middle">"3 apps" (stored in etcd)</text>
+        <rect x="255" y="30" width="190" height="64" rx="10" fill="#3182f6"></rect>
+        <text x="350" y="56" fill="#fff" font-size="14" font-weight="700" text-anchor="middle">Controller</text>
+        <text x="350" y="78" fill="#fff" font-size="12" text-anchor="middle">compares, closes the gap</text>
+        <rect x="490" y="30" width="190" height="64" rx="10" fill="#fff" stroke="#d1d6db"></rect>
+        <text x="585" y="56" fill="#191f28" font-size="14" font-weight="700" text-anchor="middle">Actual state</text>
+        <text x="585" y="78" fill="#4e5968" font-size="12" text-anchor="middle">2 now (one died)</text>
+        <g stroke="#b0b8c1" stroke-width="1.5" fill="none" marker-end="url(#rec-ar)">
+          <path d="M210 62 H253"></path>
+          <path d="M585 94 V130 H350 V96"></path>
+          <path d="M445 62 H488"></path>
+        </g>
+        <text x="467" y="52" fill="#4e5968" font-size="11" text-anchor="middle">start one</text>
+        <text x="467" y="148" fill="#4e5968" font-size="12" text-anchor="middle">observe</text>
+        <text x="20" y="182" fill="#4e5968" font-size="12">This loop repeats outside Kubernetes too: Argo CD (Git ↔ cluster), Terraform (code ↔ cloud), cert-manager, ESO, operators.</text>
+      </svg>
+      <figcaption>Write "what state it should be in" instead of "what to do", and the loop keeps matching that state.</figcaption>
+    </figure>
+    <p>Thanks to this, failure recovery isn't a special procedure but everyday behavior. And the pattern spread beyond Kubernetes. Defining a new kind of "desired state" with a <strong>CRD</strong> (Custom Resource Definition, which extends the Kubernetes API) and attaching a controller that matches it is called an <strong>operator</strong>. Rook, Strimzi, cert-manager, ESO and KEDA later in this post all have this structure.</p>
+
+    <h3>Networking: layers, proxies, service discovery</h3>
+    <p>Containers die and come back all the time, and their IPs change. So Kubernetes defines a flat network model where "every pod can talk to every other pod without NAT", and leaves the implementation to <strong>CNI</strong> (Container Network Interface) plugins. A stable virtual IP (a Service) sits in front of changing pod IPs, and sending packets for that address to real pods is handled by kernel rules (iptables, ipvs) or eBPF. Splitting incoming HTTP requests by path and host name is the job of an L7 <strong>reverse proxy</strong>, and intercepting service-to-service traffic to encrypt and retry it is the job of a <strong>service mesh</strong>. In OSI terms, L2 (ARP), L3 (IP routing, BGP), L4 (TCP load balancing) and L7 (HTTP routing) all appear.</p>
+
+    <h3>Security: authentication, authorization, trust</h3>
+    <p>Security splits into three questions: <strong>authentication</strong> (who are you: SSO, OIDC, certificates), <strong>authorization</strong> (what may you do: RBAC, policies), and <strong>secrets and trust</strong> (where to keep passwords and keys, and how to trust the other side of a connection: secret management, TLS and PKI). Add <strong>auditing</strong>, which records "what happened", and <strong>runtime detection</strong>, which catches strange behavior while things run.</p>
+
+    <h3>So who gains what</h3>
+    <ul>
+      <li><strong>Developers:</strong> Instead of "which server, deployed how", write the desired state in YAML and push it to Git. The same image runs the same on a laptop, in testing and in production.</li>
+      <li><strong>Operators:</strong> When a server dies, the reconciliation loop starts things again on another server. Manual incident response shrinks, and servers can be replaced like cattle.</li>
+      <li><strong>Organizations:</strong> Packing several apps densely on each server raises resource utilization, and cloud and on-premises are run the same way.</li>
+      <li><strong>AI teams:</strong> Expensive GPUs are shared across teams, and distributed training and inference serving run on the same platform. That's also why the 2027 edition adds accelerator management, job queue and sandbox slots.</li>
+    </ul>
+    <p>The price is clear too. Kubernetes itself only goes as far as "keep containers in the desired state", leaving access control, certificates, secrets, observability and deployment pipelines empty. Hundreds of tools fill those gaps, which is why a "standard architecture" picture like this becomes necessary.</p>
+
+    <h2>The big picture: eight layers</h2>
+    <p>Grouping the article's slots from a CS view stacks them like this. The higher you go, the closer to people and apps; security and observability cut vertically across every layer.</p>
+    <figure class="figure">
+      <svg viewBox="0 0 700 380" role="img" aria-label="Layers of the Kubernetes ecosystem: building clusters, control plane, execution, scheduling and scaling, networking, storage and data, delivery, with security and observability running vertically" font-family="Pretendard Variable, Pretendard, sans-serif">
+        <!-- 강조 #3182f6 / 보조 #90c2ff / 회색 #b0b8c1 / 박스 fill #fff stroke #e5e8eb / 글씨 #191f28 #4e5968 #8b95a1 -->
+        <g font-size="13">
+          <rect x="20" y="10" width="480" height="44" rx="8" fill="#fff" stroke="#d1d6db"></rect>
+          <text x="34" y="30" fill="#191f28" font-weight="700">Delivery and usability</text><text x="34" y="46" fill="#8b95a1" font-size="11">CI, CD, builds, Helm, UI</text>
+          <rect x="20" y="60" width="235" height="44" rx="8" fill="#fff" stroke="#d1d6db"></rect>
+          <text x="34" y="80" fill="#191f28" font-weight="700">Networking</text><text x="34" y="96" fill="#8b95a1" font-size="11">CNI, Gateway API, LB, mesh</text>
+          <rect x="265" y="60" width="235" height="44" rx="8" fill="#fff" stroke="#d1d6db"></rect>
+          <text x="279" y="80" fill="#191f28" font-weight="700">Storage and data</text><text x="279" y="96" fill="#8b95a1" font-size="11">storage, backup, registry, Kafka</text>
+          <rect x="20" y="110" width="480" height="44" rx="8" fill="#fff" stroke="#d1d6db"></rect>
+          <text x="34" y="130" fill="#191f28" font-weight="700">Scheduling and scaling</text><text x="34" y="146" fill="#8b95a1" font-size="11">job queues, event-driven autoscaling</text>
+          <rect x="20" y="160" width="480" height="44" rx="8" fill="#fff" stroke="#d1d6db"></rect>
+          <text x="34" y="180" fill="#191f28" font-weight="700">Execution</text><text x="34" y="196" fill="#8b95a1" font-size="11">container runtimes, sandboxes, virtualization, accelerators</text>
+          <rect x="20" y="210" width="480" height="60" rx="8" fill="#3182f6"></rect>
+          <text x="34" y="234" fill="#fff" font-weight="700">Kubernetes control plane</text><text x="34" y="254" fill="#fff" font-size="11">API server, etcd, scheduler, controllers (desired state and reconciliation)</text>
+          <rect x="20" y="276" width="480" height="44" rx="8" fill="#fff" stroke="#d1d6db"></rect>
+          <text x="34" y="296" fill="#191f28" font-weight="700">Building clusters</text><text x="34" y="312" fill="#8b95a1" font-size="11">provisioners, IaC</text>
+          <rect x="20" y="326" width="480" height="40" rx="8" fill="#f2f4f6" stroke="#d1d6db"></rect>
+          <text x="34" y="351" fill="#4e5968">Infrastructure: bare metal, VMs, cloud (managed EKS, AKS, GKE)</text>
+          <rect x="515" y="10" width="80" height="356" rx="8" fill="#90c2ff"></rect>
+          <text x="555" y="180" fill="#191f28" font-weight="700" text-anchor="middle">Security</text>
+          <text x="555" y="200" fill="#191f28" font-size="11" text-anchor="middle">access, auth</text>
+          <text x="555" y="216" fill="#191f28" font-size="11" text-anchor="middle">certs, secrets</text>
+          <text x="555" y="232" fill="#191f28" font-size="11" text-anchor="middle">runtime</text>
+          <rect x="605" y="10" width="80" height="356" rx="8" fill="#90c2ff"></rect>
+          <text x="645" y="180" fill="#191f28" font-weight="700" text-anchor="middle">Observe</text>
+          <text x="645" y="200" fill="#191f28" font-size="11" text-anchor="middle">metrics, logs</text>
+          <text x="645" y="216" fill="#191f28" font-size="11" text-anchor="middle">traces</text>
+          <text x="645" y="232" fill="#191f28" font-size="11" text-anchor="middle">profiles</text>
+        </g>
+      </svg>
+      <figcaption>The article's slots regrouped for this post. This differs from the layout of the article's own picture.</figcaption>
+    </figure>
+
+    <h3>What changed from the 2026 edition</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Change</th><th>Slot</th><th>Reason (per the article)</th></tr></thead>
+      <tbody>
+        <tr><td>Removed</td><td>MLOps (Kubeflow)</td><td>Model training and deployment connect directly to AI workloads, so it moved to the AI chapter's "training and MLOps" slot</td></tr>
+        <tr><td>Removed</td><td>Serverless (Knative)</td><td>Autoscaling, shared by many workloads, is better as its own slot, so it was replaced by the KEDA slot. Existing users can keep using it</td></tr>
+        <tr><td>Removed</td><td>Ingress controller (Ingress NGINX)</td><td>End of support announced in November 2025, security updates stopped after March 2026, repository archived. Replaced by Gateway API implementations</td></tr>
+        <tr><td>Added</td><td>A slot leading to the AI chapter</td><td>Tools in the AI chapter use the Kubernetes chapter's components as they are</td></tr>
+        <tr><td>Added</td><td>Certificate management, event-driven pod autoscaling, accelerator management, job queues, sandbox runtimes</td><td>Widely used but missing until now (cert-manager), or functions required by AI inference, training and agent execution (KEDA, GPU Operator, Kueue, gVisor, Kata)</td></tr>
+        <tr><td>Changed</td><td>Gateway API implementation</td><td>Deferred in 2026 due to competing implementations; settled in 2027 on Cilium and Istio, which are already in use</td></tr>
+        <tr><td>Changed</td><td>Key management service → secret management</td><td>ESO joined Vault, and both handle "secrets", so the slot was renamed</td></tr>
+      </tbody>
+    </table></div>
+    <p>Now, layer by layer, we cover that layer's CS concepts and place the article's technologies one by one. The "Relation in slot / change" column notes the relationship with other technologies in the same slot (replacement, complement, successor) along with why it changed this year.</p>
+
+    <h2>Building clusters: infrastructure as code</h2>
+    <p>Running Kubernetes yourself means first installing the control plane and worker nodes on servers and preparing certificates and etcd. This layer's CS concepts are <strong>idempotence</strong> (doing the same operation many times gives the same result) and <strong>declarative infrastructure</strong> (write the desired infrastructure state as code, and the tool applies only the difference from the current state). It's the reconciliation loop again, at the infrastructure layer. Using a cloud's managed Kubernetes (EKS, AKS, GKE) hands much of this layer, and some other slots' functions, to the cloud.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Technology</th><th>Problem it solves</th><th>CS foundation</th><th>Relation in slot / change</th></tr></thead>
+      <tbody>
+        <tr><td>kubeadm</td><td>A standard procedure for setting up the control plane and joining worker nodes</td><td>Bootstrapping: issuing certificates, starting etcd and the API server, establishing node trust</td><td>The most basic official tool. kubespray automates the same work internally</td></tr>
+        <tr><td>kubespray</td><td>Sets up multiple control plane nodes at once</td><td>Idempotent execution of Ansible playbooks</td><td>Automation on top of kubeadm (complement)</td></tr>
+        <tr><td>Ansible</td><td>Applies the same configuration to many servers over SSH</td><td>Agentless configuration management, idempotence</td><td>The foundation of kubespray</td></tr>
+        <tr><td>Terraform</td><td>Creates and changes VMs, networks and load balancers as code</td><td>Declarative IaC, state file and plan (diff) → apply</td><td>[Kept] Its switch to BSL 1.1 makes it hard to call open source, but there's no difference for users and it's proven, so it stays in 2027. The HCP Terraform free plan ended on March 31, 2026</td></tr>
+        <tr><td>OpenTofu</td><td>An open source alternative after Terraform's license change</td><td>The same model as Terraform. Mostly compatible HCL, providers and state files</td><td>[Notice] A fork of Terraform (replacement candidate). MPL 2.0, CNCF sandbox, its own registry</td></tr>
+        <tr><td>EKS, AKS, GKE</td><td>Hand control plane operations to the cloud</td><td>Managed services</td><td>An alternative to the self-built tools in this table. Some functions of other slots may be built in</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>Execution: the layer that actually runs containers</h2>
+    <p>Once the scheduler picks a node, that node's kubelet hands execution to the container runtime through a standard interface called <strong>CRI</strong> (Container Runtime Interface). This layer's CS concepts are the <strong>namespaces and cgroups</strong> seen earlier, plus the <strong>strength of isolation</strong>. Ordinary containers share the kernel; sandboxes shrink the contact surface with the kernel (a user-space kernel) or give a separate kernel entirely (a lightweight VM). Devices like GPUs need kernel drivers and a device allocation API.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Technology</th><th>Problem it solves</th><th>CS foundation</th><th>Relation in slot / change</th></tr></thead>
+      <tbody>
+        <tr><td>containerd</td><td>Pulls and unpacks images, runs and manages containers</td><td>A CRI implementation; beneath it the OCI runtime (runc) creates processes with namespaces and cgroups</td><td>A separate runtime became necessary when Kubernetes 1.24 removed Dockershim. Chosen over CRI-O for simpler setup and more references. gVisor and Kata are also registered in containerd</td></tr>
+        <tr><td>CRI-O</td><td>A lightweight CRI runtime just for Kubernetes</td><td>A CRI implementation</td><td>An alternative to containerd (not chosen)</td></tr>
+        <tr><td>Dockershim</td><td>The adapter layer that let Kubernetes use the Docker engine as its runtime</td><td>Adapter</td><td>Removed in 1.24. Docker remains as a build tool, not a runtime</td></tr>
+        <tr><td>RuntimeClass</td><td>Choose a different runtime per pod</td><td>Selecting a CRI runtime handler</td><td>Only pods that set <code>runtimeClassName</code> run isolated in gVisor or Kata</td></tr>
+        <tr><td>gVisor</td><td>Keeps untrusted code from touching the host kernel</td><td>A user-space kernel handles system calls instead, shrinking the host kernel's exposure (<code>runsc</code>)</td><td>[Added] Light, no VM. I/O-heavy workloads may see a performance impact, so measure first. The basis of GKE Sandbox. Kata complements it with stronger isolation</td></tr>
+        <tr><td>Kata Containers</td><td>Strengthens isolation by giving each pod its own kernel</td><td>Hardware virtualization: a lightweight VM per pod</td><td>[Added] Stronger isolation and heavier than gVisor. Default VMM is QEMU, with Cloud Hypervisor, Firecracker and Dragonball as options. Firecracker is fast but needs the devmapper snapshotter and can't attach GPUs directly. GKE microVM sandboxes, AKS Pod Sandboxing and OpenShift sandboxed containers are in the Kata family</td></tr>
+        <tr><td>QEMU, Cloud Hypervisor, Firecracker, Dragonball</td><td>The VMMs that actually create the VMs Kata launches</td><td>KVM-based virtual machine monitors</td><td>Replacements for one another. A choice between breadth of features (QEMU) and lightness (Firecracker)</td></tr>
+        <tr><td>devmapper snapshotter</td><td>Provides the container filesystem to Firecracker as a block device</td><td>Linux device mapper, containerd snapshotter</td><td>A requirement when using Firecracker</td></tr>
+        <tr><td>KubeVirt</td><td>Runs VM workloads together on Kubernetes</td><td>Runs VMs with KVM/QEMU inside pods, managing VMs as CRDs</td><td>Not a drop-in replacement for VMware, but a reimplementation of virtualization the Kubernetes way. High complexity, suited to skilled organizations. CNCF graduate since November 2026. Interest grew with license changes after Broadcom acquired VMware</td></tr>
+        <tr><td>NVIDIA GPU Operator</td><td>Installs and manages drivers, the container toolkit, device plugin and monitoring on each GPU node</td><td>Operator pattern, kernel driver lifecycle</td><td>[Added] New slot because the Kubernetes AI conformance item <code>driver_runtime_management</code> is set to become mandatory from 1.38</td></tr>
+        <tr><td>DCGM Exporter</td><td>Exposes GPU utilization, memory and temperature as metrics</td><td>Metric collection</td><td>Installed alongside GPU Operator. Feeds Prometheus in the observability layer</td></tr>
+        <tr><td>DRA (Dynamic Resource Allocation)</td><td>Flexibly allocates devices like GPUs to pods</td><td>A structured resource request and allocation API</td><td>GA in 1.34. Device plugins dominate today, but device allocation is expected to shift toward DRA. NVIDIA's DRA driver is pre-1.0. Consumable capacity is expected GA in 1.38, and enforcing GPU memory limits is the driver's job (alpha for NVIDIA)</td></tr>
+        <tr><td>MIG, time slicing, HAMi</td><td>Let several pods share one GPU</td><td>MIG: hardware partitioning (strong isolation). Time slicing: sharing by time (no isolation). HAMi: software virtualization that enforces memory limits</td><td>Replacements for one another. A choice between isolation strength and flexibility. HAMi has a SNOW case published as a CNCF case study</td></tr>
+      </tbody>
+    </table></div>
+    <div class="callout info"><span class="label">Why sandboxes now</span><p>Code generated by AI agents is code nobody has reviewed. Running it in ordinary containers that share the host kernel can endanger the whole node. The Kubernetes AI conformance program set <code>workload_sandboxing</code> as recommended (SHOULD) in 1.37 and mandatory (MUST) from 1.38. The article distinguishes this slot (pod isolation runtimes) from the AI chapter's Agent Sandbox (which creates a sandbox per agent and manages its lifetime), and leaves out E2B and Docker Sandboxes as services outside Kubernetes. In the CNCF, Agent Substrate, OpenShell and gVisor have become sandbox-stage projects as AI agent execution tools.</p></div>
+
+    <h2>Scheduling and scaling: when, and how many</h2>
+    <p>The default Kubernetes scheduler finds a place for pods one at a time. It falls short in two cases. One is <strong>work that only makes sense if several pods start together</strong> (distributed training); the other is <strong>work whose count must follow external events</strong>. In CS terms, the first is a <strong>gang scheduling</strong> problem (all-or-nothing allocation, avoiding the deadlock where some pods grab resources and idle GPUs waiting for the rest) plus <strong>admission control and quotas</strong> (queue, quota); the second is yet another <strong>control loop</strong> that adjusts counts by watching metrics.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Technology</th><th>Problem it solves</th><th>CS foundation</th><th>Relation in slot / change</th></tr></thead>
+      <tbody>
+        <tr><td>Kueue</td><td>Queues jobs within per-team quotas and runs them all at once when resources are ready</td><td>Job queues, admission control, gang scheduling</td><td>[Added] A SIG Scheduling subproject. Gang scheduling is a mandatory AI conformance item, and 20 of the 41 products submitted to the conformance repository meet it with Kueue. Usable for general batch work too, so "batch" was put in the slot name. Pre-1.0 (API v1beta2)</td></tr>
+        <tr><td>KEDA</td><td>Scales pod counts on external events like message queue length or Prometheus metrics, down to zero when idle</td><td>Event-driven control loop, scale-to-zero</td><td>[Added] Works together with the built-in HPA (complement). CNCF graduate in August 2023. Included by default in AKS Automatic, basis of OpenShift Custom Metrics Autoscaler, used by Woowa Brothers for processing a million logs per second. llm-d deprecated its own autoscaler in 1.0 and adopted KEDA, and KServe integrates it since 0.15. Placed in the Kubernetes chapter because both AI and general workloads use it</td></tr>
+        <tr><td>HPA</td><td>Scales pod counts on metrics like CPU</td><td>Metric-based control loop</td><td>Built into Kubernetes. KEDA turns external events into metrics HPA can read</td></tr>
+        <tr><td>Knative</td><td>Serverless execution that runs only when requests arrive</td><td>Request-driven scaling, scale-to-zero</td><td>[Removed] Graduated from CNCF in September 2025, but autoscaling is a function shared by many workloads, so it was replaced by the KEDA slot. Existing users can keep using it</td></tr>
+        <tr><td>Karpenter</td><td>Adds and removes nodes themselves to match pod demand</td><td>Node-level autoscaling</td><td>Widely used on EKS, but excluded because production-grade on-premises providers are hard to find</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>Networking: the path a packet takes to a pod</h2>
+    <p>Follow one request from a user to a pod and the networking slots appear in order. Pick one of several clusters (global load balancer, DNS), receive the cluster's entry IP (L4 load balancer), pick a service by HTTP path (Gateway API, L7 proxy), carry packets to the pod IP (CNI), and the mesh intercepts service-to-service traffic. A separate load balancer also stands in front of the control plane's API servers.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Technology</th><th>Problem it solves</th><th>CS foundation</th><th>Relation in slot / change</th></tr></thead>
+      <tbody>
+        <tr><td>HAProxy</td><td>Spreads requests across multiple API servers and keeps access when one dies</td><td>L4/L7 load balancing, health checks to mitigate a single point of failure</td><td>For control plane high availability. A different slot from load balancers for service traffic</td></tr>
+        <tr><td>CNI</td><td>Gives pods IPs and carries packets between nodes, as plugins</td><td>A standard interface; overlay or routing</td><td>Calico and Cilium are implementations</td></tr>
+        <tr><td>Calico</td><td>Pod networking and network policy</td><td>Advertises pod routes to routers via BGP; iptables or eBPF/XDP data path</td><td>An alternative to Cilium. The article recommends Calico when system changes are hard or a proven setup is preferred (Cilium is harder to trace and has kernel version requirements)</td></tr>
+        <tr><td>Cilium</td><td>Pod networking, observability, L2 load balancing, even cross-cluster mesh</td><td>Processes packets inside the kernel with eBPF, at the driver stage with XDP</td><td>An alternative to Calico. Replaces kube-proxy (iptables, ipvs). [Changed] A Gateway API implementation from 2027</td></tr>
+        <tr><td>kube-proxy, iptables, ipvs</td><td>Sends packets addressed to a Service's virtual IP to real pods</td><td>Kernel NAT rules (iptables), kernel L4 load balancer (ipvs)</td><td>What Cilium's eBPF path replaces</td></tr>
+        <tr><td>Gateway API</td><td>Connects requests from outside the cluster to services by host and path</td><td>A standard API splitting L4/L7 routing by role (infrastructure provider, cluster operator, app developer)</td><td>The successor standard to Ingress. GA in October 2023, v1.7.0 in October 2026. [Changed] Settled on Cilium and Istio, already in use, as implementations, so no new component has to be run separately. In v1.4 testing, all 7 implementations passed the 7 Core tests; of 13 Extended tests, Istio passed 13 and Cilium 12</td></tr>
+        <tr><td>Ingress NGINX</td><td>Implements the Ingress API; the most widely used ingress controller</td><td>NGINX reverse proxy</td><td>[Removed] Excluded due to end of support and stopped security updates. Replaced by Gateway API implementations</td></tr>
+        <tr><td>NGINX Gateway Fabric</td><td>Implements Gateway API on the NGINX engine</td><td>Reverse proxy</td><td>Useful for migrating from Ingress NGINX or for teaching (replacement candidate)</td></tr>
+        <tr><td>GAIE</td><td>Routes AI inference requests by model and server state</td><td>Gateway API extension</td><td>Istio passed GAIE 1.5 conformance; Cilium has it in beta in the 1.21 pre-release. Where this connects to the AI chapter</td></tr>
+        <tr><td>MetalLB</td><td>Gives LoadBalancer-type Services an external IP on premises</td><td>L2 mode announces IP ownership via ARP; L3 mode advertises routes via BGP</td><td>Fills the gap in environments without a cloud load balancer. IP pools and modes configured via CRDs since v0.13.2</td></tr>
+        <tr><td>k8gb</td><td>Sends users to whichever of several clusters is alive</td><td>DNS-based global server load balancing (GSLB)</td><td>If MetalLB is one cluster's entrance, k8gb chooses among several clusters (complement). Hybrid cloud setups</td></tr>
+        <tr><td>Istio</td><td>Service-to-service traffic control, mTLS, observability</td><td>Service mesh: proxies intercept traffic to provide L7 features</td><td>[Changed] Also a Gateway API implementation from 2027. Uses its own CRDs like VirtualService and ServiceEntry</td></tr>
+        <tr><td>Envoy</td><td>The proxy forming Istio's data path</td><td>L4/L7 proxy</td><td>A component of Istio</td></tr>
+        <tr><td>Ambient Mesh, ztunnel</td><td>The CPU and memory cost of a sidecar proxy attached to every pod</td><td>A per-node daemon (ztunnel, zero-trust tunnel) handles L4 encryption</td><td>The successor to the sidecar approach (GA in 2024). A different deployment mode within the same Istio</td></tr>
+        <tr><td>Kiali</td><td>Draws service-to-service traffic flows</td><td>Mesh telemetry visualization</td><td>A complementary tool for Istio</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>Security: the layer guarding people, services, secrets and execution</h2>
+    <p>Read the security slots in the order of the earlier questions: <strong>when people enter the cluster</strong> (access control, authentication and authorization), <strong>when services trust each other</strong> (certificates), <strong>when handling secret values</strong> (secret management), and <strong>when something strange happens at run time</strong> (runtime security, policy).</p>
+
+    <h3>People's access: authentication, authorization, audit</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Technology</th><th>Problem it solves</th><th>CS foundation</th><th>Relation in slot / change</th></tr></thead>
+      <tbody>
+        <tr><td>Teleport</td><td>Controls access to servers, databases and Kubernetes in one place and records who did what</td><td>Identity-aware access proxy, short-lived certificates, session audit logs</td><td>Complements RBAC, whose rules are hard to manage and which leaves no audit trail. Kept to prevent mistakes by users unfamiliar with Kubernetes and for record-keeping. Source is AGPL v3.0; from version 16, Community Edition binaries are free only for organizations with fewer than 100 employees and under $10 million in annual revenue</td></tr>
+        <tr><td>RBAC</td><td>Defines allowed actions for users and service accounts as roles</td><td>Role-based access control (authorization)</td><td>Built into Kubernetes. Its rules are hard to manage one by one, so it's used with Teleport and Keycloak</td></tr>
+        <tr><td>Keycloak</td><td>One company account to log in to the cluster and many tools</td><td>SSO, OIDC/SAML federation, external IdPs (e.g. Google accounts)</td><td>Handles authentication. Authorization continues through LDAP groups and RBAC (complement)</td></tr>
+        <tr><td>LDAP</td><td>Looks up the organization's users and groups</td><td>Directory protocol</td><td>Tiered permissions together with Keycloak</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>Service trust: certificates</h3>
+    <p>HTTPS and mTLS (TLS where both sides check certificates) run on <strong>PKI</strong> (a system proving identity with certificates signed by certificate authorities). Certificates expire, so if people issue and renew them, one will eventually be missed and cause an outage. So certificates too are declared as "desired state" and renewed by a loop.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Technology</th><th>Problem it solves</th><th>CS foundation</th><th>Relation in slot / change</th></tr></thead>
+      <tbody>
+        <tr><td>cert-manager</td><td>Issues and automatically renews TLS certificates</td><td>PKI, the ACME protocol (automatically proving domain ownership to get public certificates), reconciliation loop</td><td>[Added] Declare a <code>Certificate</code> resource and it obtains one from ACME (Let's Encrypt), a private CA or Vault and stores it in a Secret. With Gateway API, annotations create per-listener certificates. Needed on self-built clusters, which lack cloud certificate services (GKE Certificate Manager, AKS Key Vault integration). KServe, Kubeflow and Cluster API require it for webhook certificates. 58% production use (CNCF survey, January 2026), graduated in 2024. New slot because it's widely used yet was never in the standard</td></tr>
+        <tr><td>Let's Encrypt</td><td>Free public certificates</td><td>ACME certificate authority</td><td>One of cert-manager's issuers</td></tr>
+        <tr><td>Pod Certificates</td><td>Issues workload certificates for pod-to-pod mTLS through the Kubernetes API</td><td>Workload identity, mTLS</td><td>GA in 1.37. ACME public certificates are out of scope, so it doesn't replace cert-manager (complement). A design using cert-manager as a signer is at the proposal stage</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>Secret values: secret management</h3>
+    <p>Despite the name, a Kubernetes Secret is merely <strong>base64-encoded</strong>, not encrypted. Without encryption at rest, it stays in plaintext in etcd and its backups. In CS terms, this is about <strong>envelope encryption</strong> (encrypt data with a data key, then encrypt the data key with a master key in an external key management service), <strong>least privilege</strong>, and the <strong>lifetime</strong> of secrets (the shorter, the less damage from a leak).</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Technology</th><th>Problem it solves</th><th>CS foundation</th><th>Relation in slot / change</th></tr></thead>
+      <tbody>
+        <tr><td>Vault</td><td>Stores passwords, API keys and certificates centrally and controls access</td><td>Encrypted storage, access policies, auditing, dynamic secrets (generating short-lived credentials per request)</td><td>[Changed] Slot renamed from "key management service" to "secret management". Switched to BSL 1.1 in August 2023, but kept since there's no difference for ordinary users and there are many Korean case studies. Moving to dynamic secrets is recommended long term. IBM, which acquired HashiCorp, ended HCP Vault Secrets on July 1, 2026</td></tr>
+        <tr><td>External Secrets Operator (ESO)</td><td>Syncs values from Vault or cloud secret stores into Kubernetes Secrets</td><td>Operator, reconciliation loop. Only references are committed to the GitOps repository</td><td>[Added] Added to a slot that previously held only Vault (complement). Keeps plaintext secrets out of Git. But fetched values also become Secrets and stay in etcd, so encryption at rest, minimal RBAC and audit logs are needed too. kt cloud adopted Vault, ESO and the CSI driver as infrastructure standards</td></tr>
+        <tr><td>OpenBao</td><td>An open source alternative after Vault's license change</td><td>The same model as Vault</td><td>[Notice] A fork from pre-BSL Vault code (replacement candidate). MPL 2.0, OpenSSF sandbox. Adopted by Fermilab, NVIDIA and SAP. GitLab launched an OpenBao-based Secrets Manager in October 2026. The official migration procedure was tested only on Vault 1.14.1; for later versions, consider moving data to a new cluster. Vault Secrets Operator users must switch to ESO or CSI. Introduced in the text rather than the picture</td></tr>
+        <tr><td>etcd</td><td>Stores all of Kubernetes' state</td><td>Raft consensus key-value store</td><td>Where Secrets actually live, so the target of encryption</td></tr>
+        <tr><td>KMS v2</td><td>Encrypts Secrets stored in etcd with an external key management service</td><td>Envelope encryption</td><td>GA in 1.29. A baseline defense to enable alongside ESO</td></tr>
+        <tr><td>Secrets Store CSI Driver, Vault Agent Injector</td><td>Deliver secrets to pods directly as files without creating Secret objects</td><td>CSI volume mounts, sidecar injection</td><td>Recommended as a way to keep secrets out of etcd (an alternative path to ESO)</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>Runtime security and policy</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Technology</th><th>Problem it solves</th><th>CS foundation</th><th>Relation in slot / change</th></tr></thead>
+      <tbody>
+        <tr><td>Falco</td><td>Detects abnormal behavior in running containers in real time (unexpected shells, sensitive file access)</td><td>Checks kernel system call events against rules</td><td>CNCF graduate in February 2024. Focuses on stability and features over ease of use. A tool that detects and alerts rather than blocks, so it complements sandboxes (isolation)</td></tr>
+        <tr><td>Kyverno</td><td>Checks and automatically modifies resources against rules when they're created</td><td>Admission-stage policy engine</td><td>[Notice] Graduated in March 2026. Since checks can be handled by the built-in ValidatingAdmissionPolicy (GA in 1.30) and mutations by MutatingAdmissionPolicy (GA in 1.36), there's no separate policy slot; it's introduced as the option when built-in features fall short. Version 1.20 has changes incompatible with the existing policy API</td></tr>
+        <tr><td>ValidatingAdmissionPolicy, MutatingAdmissionPolicy</td><td>Policy checks and modifications inside the API server without external webhooks</td><td>Built-in admission policies written as CEL expressions</td><td>Built-in features that replace much of external policy engines like Kyverno</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>Storage and data: where state lives</h2>
+    <p>Containers are built to disappear at any time, but data must not. This layer's CS concepts are <strong>distributed storage</strong> (surviving disk and server failures through replication or erasure coding), <strong>content-addressed storage</strong> (identifying image layers by hash to store them without duplication and detect tampering), and the <strong>distributed log</strong> (replicating ordered events across nodes). The differences between object, block and file storage are covered in detail in <a href="../storage-block-file-object/">the storage post</a>.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Technology</th><th>Problem it solves</th><th>CS foundation</th><th>Relation in slot / change</th></tr></thead>
+      <tbody>
+        <tr><td>Rook</td><td>Installs and operates distributed storage on Kubernetes</td><td>Operator pattern</td><td>The layer managing Ceph the Kubernetes way (complement)</td></tr>
+        <tr><td>Ceph</td><td>Block and object storage in one system</td><td>Distributed storage, replication and erasure coding, data placement algorithm</td><td>Heavier than Longhorn but provides both block and object. LGPL 2.1 or 3.0</td></tr>
+        <tr><td>Longhorn</td><td>Block storage for Kubernetes</td><td>Replicated block volumes</td><td>An alternative to Rook and Ceph. Block only</td></tr>
+        <tr><td>Velero</td><td>Backs up and restores cluster resources and volumes</td><td>Snapshots, backup and recovery</td><td>Disaster recovery and cluster migration. Unlike storage replication, it lets you return to a "past point" (complement)</td></tr>
+        <tr><td>Harbor</td><td>Stores and distributes container images and charts in-house</td><td>OCI registry, content-addressed storage, supply chain security</td><td>The most widely used in-house registry. Syncs with cloud registries. From 2.8 it ended ChartMuseum support and moved to OCI-standard chart management, cutting metadata overhead and improving performance</td></tr>
+        <tr><td>ChartMuseum</td><td>Helm chart repository</td><td>HTTP chart repository</td><td>[Ended] Support ended in Harbor 2.8, replaced by the OCI approach</td></tr>
+        <tr><td>Trivy</td><td>Scans packages in images for known vulnerabilities</td><td>Matching against vulnerability databases</td><td>Bundled with Harbor</td></tr>
+        <tr><td>Cosign, Notation</td><td>Sign and verify that images and charts are really ours</td><td>Digital signatures, supply chain security</td><td>Signing tools that replace one another. Also used for OCI charts</td></tr>
+        <tr><td>Strimzi</td><td>Operates Kafka clusters, topics and users on Kubernetes</td><td>Operator pattern</td><td>Manages rolling updates, scaling, Kafka Connect and MirrorMaker through CRDs</td></tr>
+        <tr><td>Apache Kafka</td><td>Delivers events between services without loss and lets them be reread</td><td>Distributed append-only log, partition replication</td><td>Reprocessing on failure and consistency guarantees. Paired with KEDA, which scales consumers by queue length</td></tr>
+        <tr><td>ClickHouse</td><td>Stores logs and metrics at scale and analyzes them within seconds</td><td>Column-oriented OLAP DBMS</td><td>Extends to long-term storage for Prometheus and Grafana, pipelines with Kafka, and anomaly detection. Why column storage is fast for analysis follows the same principle as <a href="../data-format-parquet/">Data Formats part 1</a></td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>Delivery and usability: from code to cluster</h2>
+    <p>Code reaches production through <strong>build</strong> (make the image), <strong>CI</strong> (test and push the image to the registry) and <strong>CD</strong> (apply it to the cluster). In CS terms, it's image <strong>layers and caching</strong> (rebuild only the changed layers) and the <strong>reconciliation loop</strong> appearing again in CD. GitOps treats a Git repository as the source of desired state and keeps the cluster continuously matching Git.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Technology</th><th>Problem it solves</th><th>CS foundation</th><th>Relation in slot / change</th></tr></thead>
+      <tbody>
+        <tr><td>Docker</td><td>Builds container images</td><td>Layered filesystem, content-addressed layers, build cache</td><td>Dropped as a Kubernetes runtime but still used as a build tool. Kept because BuildKit, the default since v23.0, improved build speed and cache efficiency</td></tr>
+        <tr><td>BuildKit</td><td>Runs build steps in parallel and reuses cache</td><td>Parallel builds over a dependency graph</td><td>Docker's default builder</td></tr>
+        <tr><td>Podman</td><td>Builds and runs containers without a daemon or root privileges</td><td>Rootless containers (user namespaces)</td><td>Mentioned as a Docker replacement candidate, but the article keeps Docker on the strength of BuildKit's improvements</td></tr>
+        <tr><td>GitHub Actions</td><td>Runs builds and tests on repository events</td><td>Event-driven pipelines</td><td>Free for public repositories; private repositories free up to about $12 a month (roughly 2,000 minutes of standard Linux runners)</td></tr>
+        <tr><td>Jenkins</td><td>A self-hosted CI/CD server</td><td>Pipelines managed as code (Jenkinsfile)</td><td>The longest widely used open source option. Rich plugins and Kubernetes integration</td></tr>
+        <tr><td>GitLab CI/CD</td><td>CI/CD built into GitLab</td><td>Pipelines composed of Jobs</td><td>Usable in the self-hosted open source edition too. Offers Auto DevOps and Auto Monitoring. The three CI tools replace one another depending on your repository and operating style</td></tr>
+        <tr><td>Argo CD</td><td>Matches and keeps the cluster at the desired state written in Git</td><td>GitOps, reconciliation loop, drift detection</td><td>Handles CD. Fast deployment and rollback by changing configuration alone. Extended with Argo Rollouts (progressive delivery) and Argo CD Notifications (alerts)</td></tr>
+        <tr><td>Helm</td><td>Bundles many YAML files into a package (chart) to install, upgrade and roll back by changing values</td><td>Templating, release history management</td><td>From Helm 4 (November 2025), Server-Side Apply-based deployment and stronger resource watching. Pulls charts directly from OCI registries. OCI charts lack their own search metadata, so <code>helm search</code> works only via ArtifactHub</td></tr>
+        <tr><td>ArtifactHub</td><td>Searching public charts</td><td>Metadata index</td><td>Where Helm OCI charts are searched</td></tr>
+        <tr><td>Headlamp</td><td>View and manage multiple clusters in a web UI</td><td>Kubernetes API client</td><td>An official Kubernetes SIG UI project since 2025. Plugins (Minikube, Karpenter, etc.), an AI assistant, desktop and in-cluster deployment. Apache 2.0</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>Observability: the layer that shows what's happening</h2>
+    <p>In distributed systems, problems aren't visible from one place. Observability splits into four signals: <strong>metrics</strong> (numbers over time, time-series databases), <strong>logs</strong> (event records, text search), <strong>traces</strong> (the path one request took through several services, causality) and <strong>profiles</strong> (which functions in the code use CPU and memory, sampling). The big trend in this edition is converging from per-tool agents onto <strong>OpenTelemetry, a standard collection format</strong>.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Technology</th><th>Problem it solves</th><th>CS foundation</th><th>Relation in slot / change</th></tr></thead>
+      <tbody>
+        <tr><td>OpenTelemetry</td><td>Collects, processes and forwards logs, traces, metrics and profiles in one format</td><td>A vendor-neutral standard protocol (OTLP), Collector pipelines</td><td>New CNCF graduate in 2026. The common collection layer in front of each store (Prometheus, Tempo, Pyroscope) (complement)</td></tr>
+        <tr><td>Prometheus</td><td>Collects, stores and queries metrics</td><td>Pull-based collection, time-series database, label-based queries</td><td>The CNCF's second graduated project and the de facto standard for Kubernetes monitoring. From 3.0, improved remote read/write and direct ingestion of OpenTelemetry metrics</td></tr>
+        <tr><td>Alertmanager</td><td>Delivers Prometheus alerts</td><td>Alert grouping and routing</td><td>Alerts only on Prometheus data. With multiple sources, Grafana alerting is the alternative</td></tr>
+        <tr><td>Fluent Bit</td><td>Collects and forwards node logs with few resources</td><td>Log forwarder, input plugins</td><td>The light default choice. Vector when high-volume forwarding is needed</td></tr>
+        <tr><td>Datadog Vector</td><td>High-volume log forwarding</td><td>ARC: automatically adjusts concurrent requests by watching the receiver's response times (an idea similar to TCP congestion control)</td><td>An alternative to Fluent Bit</td></tr>
+        <tr><td>OpenSearch</td><td>Full-text log search and analysis</td><td>Inverted index (Apache Lucene)</td><td>A project split off from Elasticsearch whose strength is staying on Apache 2.0. Dashboards is derived from Kibana. A hybrid strategy keeps short-term logs in OpenSearch and long-term logs in Loki</td></tr>
+        <tr><td>Elasticsearch, Kibana</td><td>Log search and visualization</td><td>Inverted index</td><td>The originals of OpenSearch and OpenSearch Dashboards</td></tr>
+        <tr><td>Loki</td><td>Stores logs to be kept long, cheaply</td><td>Indexes only labels, not log bodies</td><td>Slower search but low storage cost, complementing OpenSearch</td></tr>
+        <tr><td>Tempo</td><td>Finds bottlenecks and errors along request paths</td><td>Distributed tracing. Stores by Trace ID only, without indexing tags, to cut cost</td><td>Detailed tracing requires adding spans manually. AGPL-3.0</td></tr>
+        <tr><td>Pyroscope</td><td>Continuously records CPU, memory and I/O use of code in production</td><td>Continuous profiling (stack sampling)</td><td>The 2021 Pyroscope project and Grafana Labs' 2022 Phlare merged. AGPL-3.0</td></tr>
+        <tr><td>Grafana</td><td>Shows metrics, logs, traces and profiles on one screen and links them</td><td>Data source integration, correlation, threshold alerts</td><td>The de facto standard for visualization. Also connects data sources like BigQuery and PostgreSQL. AGPL-3.0</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>What leads into the AI chapter</h2>
+    <p>The article's AI chapter is published separately and outside this post's scope, but some names appeared throughout the Kubernetes chapter as connecting points.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Technology</th><th>What it is</th><th>Connection to the Kubernetes chapter</th></tr></thead>
+      <tbody>
+        <tr><td>Kubernetes AI Conformance</td><td>A conformance program verifying that Kubernetes can properly run AI workloads</td><td>Makes accelerator driver management, workload sandboxing and gang scheduling mandatory, which grounded this edition's new slots</td></tr>
+        <tr><td>Kubeflow</td><td>A model training and MLOps platform</td><td>[Removed] Moved from the Kubernetes chapter to the AI chapter. New CNCF graduate in 2026</td></tr>
+        <tr><td>KServe</td><td>Model inference serving</td><td>Integrates KEDA (since 0.15, configured directly on LLMInferenceService in 0.21), requires cert-manager</td></tr>
+        <tr><td>llm-d</td><td>Distributed LLM inference serving</td><td>Deprecated its own autoscaler in 1.0 (October 2026) and adopted KEDA</td></tr>
+        <tr><td>GAIE</td><td>A Gateway API extension for routing inference requests</td><td>Supported by Istio's and Cilium's Gateway API implementations</td></tr>
+        <tr><td>Agent Sandbox, Agent Substrate, OpenShell</td><td>Execution environments for AI agents</td><td>Run on top of the sandbox runtime slot (gVisor, Kata). E2B and Docker Sandboxes are outside Kubernetes and out of scope</td></tr>
+        <tr><td>MCP</td><td>A protocol connecting agents to external tools and data</td><td>Appears in the AI chapter description</td></tr>
+      </tbody>
+    </table></div>
+    <p>Summary</p>
+    <div class="summary"><ul>
+      <li>Kubernetes emerged when containers grew to thousands and people could no longer place and recover them, as a system where you declare the desired state and reconciliation loops maintain it.</li>
+      <li>Its foundations are namespaces and cgroups in operating systems (isolation and resource limits), etcd consensus and reconciliation loops in distributed systems, layered routing and proxies in networking, and authentication, authorization and PKI in security.</li>
+      <li>The ecosystem can be viewed as seven layers (building clusters, control plane, execution, scheduling and scaling, networking, storage and data, delivery) plus security and observability cutting across all of them.</li>
+      <li>The 2027 edition's changes: dropping Ingress NGINX and settling on Gateway API, replacing Knative with KEDA, moving Kubeflow to the AI chapter, and adding certificate, accelerator, job queue and sandbox slots.</li>
+      <li>Products change every year, but the slots and the CS problems beneath them last.</li>
+    </ul></div>
+
+    <h3>References</h3>
+    <ul>
+      <li><a href="https://yozm.wishket.com/magazine/detail/4066/">Yozm IT: 2027 Kubernetes Standard Architecture (Hoon Jo, 심근우, 문성주, 이성민; in Korean)</a></li>
+      <li><a href="https://kubernetes.io/docs/concepts/architecture/">Kubernetes: Cluster Architecture</a></li>
+      <li><a href="https://landscape.cncf.io/">CNCF Landscape</a></li>
+      <li><a href="https://gateway-api.sigs.k8s.io/">Gateway API</a></li>
+    </ul>
+  </main>
+  <footer class="site-footer">naelog · dev</footer>
+  <script src="../../../assets/edit.js"></script>
+</body>
+</html>
