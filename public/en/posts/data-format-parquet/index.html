@@ -320,7 +320,7 @@ print(head, tail[4:], int.from_bytes(tail[:4], "little"), "B")   # b'PAR1' b'PAR
       </tbody>
     </table></div>
     <p>To touch on the two most often compared: <strong>Avro</strong> is row-oriented binary, strong at writing and reading one message quickly, and has well-defined rules for reading old and new data together when the schema changes. <strong>ORC</strong> is a column format that came out of the Hive camp around the same time and is technically similar to Parquet. The difference is mostly ecosystem; cloud services and Python tools support Parquet more widely.</p>
-    <p>The choice comes down to this: small files people open by hand are CSV, raw data you first land is JSON Lines, record-by-record streaming is Avro, analytical data you store and aggregate is Parquet (or ORC if you already run on Hive and ORC), and data handed over in memory is Arrow. Part 2 covers Arrow in detail.</p>
+    <p>The choice comes down to this. Use CSV for small files people open by hand, JSON Lines for raw data you land first, and Avro for record-by-record streaming. Use Parquet for analytical data you store and aggregate (or ORC if you already run on Hive and ORC), and Arrow for data handed over in memory. Part 2 covers Arrow in detail.</p>
 
     <h2>What to decide when it goes into the S3 log pipeline</h2>
     <p>Back to where we started, a typical flow looks like this.</p>

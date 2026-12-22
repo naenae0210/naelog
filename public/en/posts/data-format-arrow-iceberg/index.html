@@ -323,7 +323,7 @@ print(tbl.schema())</code></pre>
       </tbody>
     </table></div>
     <p class="caption">What each engine supports (read only, or also writes and deletes) changes quickly between versions. Check the docs for your engine version before choosing.</p>
-    <p>In short: data kept on disk long term goes in Parquet; data handed between processes or computed on in memory is Arrow. For table formats, a small folder one person only appends to is fine as Hive-style; if several engines share it (writing with Spark, reading with Trino, Athena, DuckDB), look at Iceberg; if you're centered on Databricks, Delta Lake; if you must apply database changes minute by minute, Hudi first.</p>
+    <p>In short: data kept on disk long term goes in Parquet; data handed between processes or computed on in memory is Arrow. For table formats, a small folder that one person only appends to is fine as Hive-style. If several engines share it, such as writing with Spark and reading with Trino, Athena or DuckDB, Iceberg fits; if you're centered on Databricks, Delta Lake does. If you must apply database changes minute by minute, look at Hudi first.</p>
 
     <h2>On top of the part 1 pipeline</h2>
 <pre><code>app → raw JSON Lines (s3://logs/raw/)

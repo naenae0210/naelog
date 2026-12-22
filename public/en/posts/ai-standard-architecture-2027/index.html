@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>What else LLMs and agents need on Kubernetes: the 2027 AI standard architecture explained · naelog</title>
-  <meta name="description" content="The tools in the 2027 AI standard architecture, reread through CS foundations like the memory hierarchy, cache-aware routing, isolation and privilege, and distributed scheduling. From why an AI inference and agent platform on Kubernetes became necessary, to placing every technology by slot, how it differs from others in the same slot, and why it was dropped or changed." />
+  <meta name="description" content="What else it takes to run LLM inference and agents on Kubernetes: the tools in the 2027 AI standard architecture, organized by principles like the memory hierarchy, caching and routing, isolation and privilege. Every technology is placed by slot, with how it differs from others in the same slot and why it was dropped or changed." />
   <!-- 홈 목록에 쓰이는 정보 -->
   <meta name="post:log" content="dev" />
   <meta name="post:date" content="2026-12-22" />
@@ -301,7 +301,7 @@
     </table></div>
 
     <h2>Model storage and loading: getting hundreds of GiB onto GPUs fast</h2>
-    <p>Model weights are tens to hundreds of GiB. Every time serving pods scale out, the time to fetch them from storage and load them onto GPUs is the <strong>cold start</strong>. In CS terms there are three fixes: packaging models as <strong>standard artifacts</strong> like container images and distributing them through registries; <strong>streaming and parallel I/O</strong> that loads while downloading (overlapping download and load); and <strong>P2P distribution</strong> where nodes share a file among themselves when many fetch it at once (the same principle as BitTorrent).</p>
+    <p>Model weights are tens to hundreds of GiB. Every time serving pods scale out, the time to fetch them from storage and load them onto GPUs is the <strong>cold start</strong>. In CS terms there are three fixes. First, package models as <strong>standard artifacts</strong> like container images and distribute them through registries. Second, use <strong>streaming and parallel I/O</strong> to load while downloading, overlapping the two. Third, use <strong>P2P distribution</strong>, where nodes share a file among themselves when many fetch it at once (the same principle as BitTorrent).</p>
     <div class="table-wrap"><table>
       <thead><tr><th>Technology</th><th>Problem it solves</th><th>CS foundation</th><th>Relation in slot / change</th></tr></thead>
       <tbody>

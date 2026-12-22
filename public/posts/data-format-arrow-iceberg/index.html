@@ -323,7 +323,7 @@ print(tbl.schema())</code></pre>
       </tbody>
     </table></div>
     <p class="caption">엔진별 지원 범위(읽기만 되는지, 쓰기와 삭제까지 되는지)는 버전마다 빠르게 바뀝니다. 고르기 전에 쓰는 엔진 버전의 문서를 확인하세요.</p>
-    <p>정리하면, 디스크에 오래 둘 데이터는 Parquet, 프로세스 사이로 넘기거나 메모리에서 계산할 데이터는 Arrow입니다. 테이블 포맷은 한 사람이 추가만 하는 작은 폴더라면 Hive 스타일로 충분하고, Spark로 쓰고 Trino, Athena, DuckDB로 읽는 것처럼 여러 엔진이 공유하면 Iceberg, Databricks 중심이면 Delta Lake, DB 변경분을 분 단위로 계속 반영해야 하면 Hudi를 먼저 검토합니다.</p>
+    <p>정리하면, 디스크에 오래 둘 데이터는 Parquet, 프로세스 사이로 넘기거나 메모리에서 계산할 데이터는 Arrow입니다. 테이블 포맷은 한 사람이 추가만 하는 작은 폴더라면 Hive 스타일로 충분합니다. Spark로 쓰고 Trino, Athena, DuckDB로 읽는 것처럼 여러 엔진이 공유하면 Iceberg, Databricks 중심이면 Delta Lake가 맞습니다. DB 변경분을 분 단위로 계속 반영해야 하면 Hudi를 먼저 검토합니다.</p>
 
     <h2>1편의 파이프라인에 얹으면</h2>
 <pre><code>앱 → JSON Lines 원본 (s3://logs/raw/)
