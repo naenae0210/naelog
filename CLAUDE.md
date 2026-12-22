@@ -25,8 +25,14 @@ Astro 정적 사이트이고 GitHub Pages로 배포한다. 저장소는 `naenae0
 1. 로그에 맞는 템플릿을 `public/posts/<slug>/index.html`로 복사한다. slug는 영어 소문자와 하이픈.
 2. `<head>`의 `post:*` 메타를 채운다.
    - `post:log`: `dev`, `book`, `scrap` 중 하나. 없으면 `dev`로 본다. 템플릿에 이미 맞춰져 있다(헤더 nav의 `aria-current`, 푸터 `naelog · <로그>`).
-   - `post:category`: dev는 주제 `AI Infra`, `OS`, `Network`, `Data` 중 하나(Data는 DB, 벡터 DB, 스토리지처럼 데이터를 저장하고 꺼내는 시스템). 한국어판과 영어판에 같은 영어 이름을 쓴다. 넷에 맞지 않는 글이 생기면 새 주제를 정하고 여기에 더한다. book은 저자, scrap은 매체.
-   - `post:tags`: 쉼표로 나눈다. 태그 안에 쉼표가 있으면 `\,`로 쓴다 (예: `Peau noire\, masques blancs`).
+   - `post:category`: dev는 큰 칸 4개 중 하나. 한국어판과 영어판에 같은 영어 이름을 쓴다. 구체 기술은 카테고리가 아니라 태그로 쓴다. book은 저자, scrap은 매체.
+     - `Infra`: 무엇이든 돌리는 기반. AI 서빙과 플랫폼도 포함(쿠버네티스, 컨테이너, 클라우드, 리눅스, 네트워크, 스토리지, CI/CD, 관측, LLM 서빙, GPU, 추론 엔진, AI 플랫폼)
+     - `AI`: 모델을 활용해 만드는 애플리케이션(에이전트, RAG, 프롬프트, 평가)
+     - `Data`: 데이터를 저장하고 흘리고 분석하기(DB, 파일 포맷, 파이프라인, 스트리밍, 레이크하우스, 지식 그래프)
+     - `Backend`: 서버 애플리케이션 만들기(API 설계, 동시성, 캐시, 메시징, 서비스 간 통신, 언어와 런타임)
+     - 애매하면: 모델을 돌리면 Infra, 모델을 써서 만들면 AI. DB 내부와 쿼리는 Data, 앱에서 DB를 쓰는 법은 Backend. 메시지 큐는 데이터 파이프라인이면 Data, 서비스 간 메시징이면 Backend. 리눅스 운영은 Infra, 프로그램이 OS와 만나는 지점은 Backend. 저장하는 장치와 시스템(디스크, 파일 시스템, 오브젝트 스토리지 운영, 분산 스토리지)은 Infra, 저장되는 데이터의 모양과 다루는 법(파일 포맷, DB, 파이프라인, 레이크하우스)은 Data.
+     - 새 칸(Security, Frontend, Culture 등)은 해당 글이 생길 때 여기에 더한다.
+   - `post:tags`: 쉼표로 나눈다. 태그 안에 쉼표가 있으면 `\,`로 쓴다 (예: `Peau noire\, masques blancs`). dev 태그에서 제품과 기술 이름은 원래 표기(`Kubernetes`, `PostgreSQL`), 개념은 한국어(`네트워크`, `캐시`)로 쓴다.
    - `post:date`: YYYY-MM-DD. 이 날짜 순으로 홈에 정렬된다.
    - `post:time`(선택): HH:MM. 같은 날짜에 쓴 글끼리 순서를 정할 때만 쓴다. 늦은 시각이 위로 온다.
    - 아직 공개하지 않을 글은 `post:draft`를 `true`로 둔다.

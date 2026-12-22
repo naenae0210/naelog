@@ -9,7 +9,9 @@
   <meta name="post:log" content="dev" />
   <meta name="post:date" content="2026-12-22" />
   <meta name="post:updated" content="2026-12-22" />
-  <meta name="post:category" content="AI Infra" />
+  <meta name="post:series" content="표준 아키텍처 2027" />
+  <meta name="post:part" content="2" />
+  <meta name="post:category" content="Infra" />
   <meta name="post:tags" content="AI 인프라, LLM 추론, 에이전트, 쿠버네티스, 아키텍처" />
   <link rel="stylesheet" href="../../assets/naedevlog.css" />
   <link rel="alternate" hreflang="en" href="../../en/posts/ai-standard-architecture-2027/" />
@@ -33,7 +35,7 @@
   </div></header>
 
   <main class="wrap">
-    <div class="category">AI Infra</div>
+    <div class="category">표준 아키텍처 2027 · 2편</div>
     <h1>LLM과 에이전트를 올리려면 무엇이 더 필요할까: 2027 AI 표준 아키텍처 해설</h1>
     <p class="lead">쿠버네티스 위에 LLM을 올리고 에이전트를 돌리려면 새 칸이 열 개 넘게 필요합니다. 도구 이름은 낯설어도, 하나씩 뜯어보면 캐시를 어떻게 살릴지, 믿을 수 없는 코드를 어떻게 가둘지, 누가 누구인지를 어떻게 증명할지 같은 익숙한 CS 문제입니다.</p>
     <div class="post-meta">
@@ -45,6 +47,12 @@
       <span class="source-title">2027년 AI 표준 아키텍처</span>
       <span class="source-by">조훈, 심근우, 문성주, 이성민 · GitHub, 2026년 12월</span>
       <span class="source-url">github.com/sysnet4admin/_Book_k8sInfra</span></a>
+
+    <nav class="series" aria-label="표준 아키텍처 2027 시리즈">
+      <div class="series-label">표준 아키텍처 2027 해설 · 2편</div>
+      <a href="../kubernetes-standard-architecture-2027/"><span>1편</span>쿠버네티스 장<small>쿠버네티스 주변 도구는 각각 무엇을 풀까</small></a>
+      <a href="../ai-standard-architecture-2027/" aria-current="page"><span>2편 · 지금 읽는 중</span>AI 장<small>LLM과 에이전트를 올리려면 무엇이 더 필요할까</small></a>
+    </nav>
 
     <h2>AI를 쿠버네티스 위에 올리기 전에는 어떻게 했나</h2>
     <div class="table-wrap"><table>
@@ -363,6 +371,10 @@
       <li><a href="https://gateway-api-inference-extension.sigs.k8s.io/">Gateway API Inference Extension</a></li>
       <li><a href="https://spiffe.io/">SPIFFE</a></li>
     </ul>
+
+    <nav class="series-pager" aria-label="이전·다음 편">
+      <a href="../kubernetes-standard-architecture-2027/"><span>← 이전 1편</span>쿠버네티스 장</a>
+    </nav>
   </main>
   <footer class="site-footer">naelog · dev</footer>
   <script src="../../assets/edit.js"></script>
