@@ -19,6 +19,7 @@
     .table-wrap td:not(.num) { white-space: normal; min-width: 7em; }
     .table-wrap th { white-space: nowrap; }
     .table-wrap td:first-child { white-space: nowrap; font-weight: 600; }
+    .table-wrap td:first-child small { display: block; white-space: normal; font-weight: 400; font-size: 13px; color: var(--sub); }
   </style>
 </head>
 <body>
@@ -168,7 +169,7 @@
         <tr><td>Ansible</td><td>여러 서버에 같은 설정을 SSH로 적용</td><td>에이전트 없는 구성 관리, 멱등성</td><td>kubespray의 기반</td></tr>
         <tr><td>Terraform</td><td>VM, 네트워크, 로드밸런서를 코드로 만들고 바꿈</td><td>선언형 IaC, 상태 파일과 plan(차이 계산) → apply</td><td>[유지] BSL 1.1로 바뀌어 오픈 소스라 부르기 어려운 면이 있지만, 사용자에게 차이가 없고 검증되어 2027년에도 유지. HCP Terraform 무료 플랜은 2026년 3월 31일 종료</td></tr>
         <tr><td>OpenTofu</td><td>Terraform 라이선스 변경 이후의 오픈 소스 대안</td><td>Terraform과 같은 모델. HCL, 프로바이더, 상태 파일 대부분 호환</td><td>[알림] Terraform의 포크(대체 후보). MPL 2.0, CNCF 샌드박스, 자체 레지스트리</td></tr>
-        <tr><td>EKS, AKS, GKE</td><td>컨트롤 플레인 운영을 클라우드에 맡김</td><td>관리형 서비스</td><td>이 표의 직접 구성 도구 대신 쓰는 선택지. 다른 칸의 기능 일부가 내장되어 있을 수 있음</td></tr>
+        <tr><td>EKS<br>AKS<br>GKE</td><td>컨트롤 플레인 운영을 클라우드에 맡김</td><td>관리형 서비스</td><td>이 표의 직접 구성 도구 대신 쓰는 선택지. 다른 칸의 기능 일부가 내장되어 있을 수 있음</td></tr>
       </tbody>
     </table></div>
 
@@ -183,13 +184,13 @@
         <tr><td>RuntimeClass</td><td>파드마다 다른 런타임을 고름</td><td>CRI 런타임 핸들러 선택</td><td><code>runtimeClassName</code>을 지정한 파드만 gVisor나 Kata로 격리 실행</td></tr>
         <tr><td>gVisor</td><td>신뢰할 수 없는 코드가 호스트 커널을 건드리지 못하게</td><td>사용자 공간 커널이 시스템 콜을 대신 처리해 호스트 커널 노출면 축소(<code>runsc</code>)</td><td>[추가] VM 없이 가벼움. I/O가 많으면 성능 영향이 있어 사전 측정 권장. GKE Sandbox의 기반. Kata는 더 강한 격리로 보완 관계</td></tr>
         <tr><td>Kata Containers</td><td>파드마다 커널을 따로 줘서 격리 강화</td><td>하드웨어 가상화: 파드마다 경량 VM</td><td>[추가] gVisor보다 격리가 강하고 무거움. 기본 VMM은 QEMU, 선택지로 Cloud Hypervisor, Firecracker, Dragonball. Firecracker는 빠르지만 devmapper 스냅샷터가 필요하고 GPU 직접 연결 불가. GKE microVM 샌드박스, AKS Pod Sandboxing, OpenShift sandboxed containers가 Kata 계열</td></tr>
-        <tr><td>QEMU, Cloud Hypervisor, Firecracker, Dragonball</td><td>Kata가 띄우는 VM을 실제로 만드는 VMM</td><td>KVM 기반 가상 머신 모니터</td><td>서로 대체 관계. 기능 폭(QEMU)과 가벼움(Firecracker) 사이의 선택</td></tr>
+        <tr><td>QEMU<br>Cloud Hypervisor<br>Firecracker<br>Dragonball</td><td>Kata가 띄우는 VM을 실제로 만드는 VMM</td><td>KVM 기반 가상 머신 모니터</td><td>서로 대체 관계. 기능 폭(QEMU)과 가벼움(Firecracker) 사이의 선택</td></tr>
         <tr><td>devmapper 스냅샷터</td><td>Firecracker에 블록 장치 형태로 컨테이너 파일 시스템 제공</td><td>리눅스 device mapper, containerd 스냅샷터</td><td>Firecracker를 쓸 때의 필수 조건</td></tr>
         <tr><td>KubeVirt</td><td>VM 워크로드를 쿠버네티스에서 같이 운영</td><td>파드 안에서 KVM/QEMU로 VM 실행, VM을 CRD로 관리</td><td>VMware를 그대로 대체하는 것이 아니라 가상화를 쿠버네티스 방식으로 다시 구현. 복잡도가 높아 숙련된 조직에 적합. 2026년 11월 CNCF 졸업. 브로드컴의 VMware 인수 뒤 라이선스 변동으로 관심 증가</td></tr>
         <tr><td>NVIDIA GPU Operator</td><td>GPU 노드마다 드라이버, 컨테이너 툴킷, 디바이스 플러그인, 모니터링을 설치·관리</td><td>오퍼레이터 패턴, 커널 드라이버 생명주기</td><td>[추가] 쿠버네티스 AI 적합성 항목 <code>driver_runtime_management</code>가 1.38부터 필수가 될 예정이라 칸 신설</td></tr>
         <tr><td>DCGM Exporter</td><td>GPU 사용률, 메모리, 온도를 메트릭으로 노출</td><td>메트릭 수집</td><td>GPU Operator가 함께 설치. 관측 층의 Prometheus로 이어짐</td></tr>
-        <tr><td>DRA (Dynamic Resource Allocation)</td><td>GPU 같은 장치를 파드에 유연하게 할당</td><td>구조화된 자원 요청과 할당 API</td><td>1.34 GA. 지금은 디바이스 플러그인이 많지만 장치 할당은 DRA 중심으로 옮겨 갈 전망. 엔비디아 DRA 드라이버는 1.0 이전. 소비 용량(consumable capacity)은 1.38 GA 예정이고 GPU 메모리 한도 준수는 드라이버 몫(엔비디아는 알파)</td></tr>
-        <tr><td>MIG, 타임 슬라이싱, HAMi</td><td>GPU 한 장을 여러 파드가 나눠 씀</td><td>MIG: 하드웨어 분할(격리 강함). 타임 슬라이싱: 시간 나눠 쓰기(격리 없음). HAMi: 소프트웨어로 메모리 한도를 거는 가상화</td><td>서로 대체 관계. 격리 강도와 유연성 사이의 선택. HAMi는 스노우(SNOW) 사례가 CNCF 사례 연구로 공개</td></tr>
+        <tr><td>DRA<small>(Dynamic Resource Allocation)</small></td><td>GPU 같은 장치를 파드에 유연하게 할당</td><td>구조화된 자원 요청과 할당 API</td><td>1.34 GA. 지금은 디바이스 플러그인이 많지만 장치 할당은 DRA 중심으로 옮겨 갈 전망. 엔비디아 DRA 드라이버는 1.0 이전. 소비 용량(consumable capacity)은 1.38 GA 예정이고 GPU 메모리 한도 준수는 드라이버 몫(엔비디아는 알파)</td></tr>
+        <tr><td>MIG<br>타임 슬라이싱<br>HAMi</td><td>GPU 한 장을 여러 파드가 나눠 씀</td><td>MIG: 하드웨어 분할(격리 강함). 타임 슬라이싱: 시간 나눠 쓰기(격리 없음). HAMi: 소프트웨어로 메모리 한도를 거는 가상화</td><td>서로 대체 관계. 격리 강도와 유연성 사이의 선택. HAMi는 스노우(SNOW) 사례가 CNCF 사례 연구로 공개</td></tr>
       </tbody>
     </table></div>
     <div class="callout info"><span class="label">왜 지금 샌드박스인가</span><p>AI 에이전트가 만든 코드는 누구도 검토하지 않은 코드입니다. 이것을 호스트 커널을 공유하는 일반 컨테이너에서 돌리면 노드 전체가 위험해질 수 있습니다. 쿠버네티스 AI 적합성 프로그램은 <code>workload_sandboxing</code>을 1.37에서 권장(SHOULD), 1.38부터 필수(MUST)로 두었습니다. 원글은 이 칸(파드 격리 런타임)과 AI 장의 Agent Sandbox(에이전트마다 샌드박스를 만들고 수명을 관리)를 구분하고, 쿠버네티스 밖 서비스인 E2B와 Docker Sandboxes는 범위에서 뺐습니다. CNCF에서는 Agent Substrate, OpenShell, gVisor가 AI 에이전트 실행 도구로 샌드박스 단계 프로젝트가 되었습니다.</p></div>
@@ -216,7 +217,7 @@
         <tr><td>CNI</td><td>파드에 IP를 주고 노드 사이로 패킷을 나르는 방법을 플러그인으로</td><td>표준 인터페이스, 오버레이 또는 라우팅</td><td>Calico, Cilium이 구현체</td></tr>
         <tr><td>Calico</td><td>파드 네트워크와 네트워크 정책</td><td>BGP로 파드 경로를 라우터에 광고, iptables 또는 eBPF·XDP 데이터 경로</td><td>Cilium의 대안. 원글은 시스템 변경이 어렵거나 검증된 구성을 원하면 Calico를 권함(Cilium은 추적이 어렵고 커널 버전 요구가 있음)</td></tr>
         <tr><td>Cilium</td><td>파드 네트워크, 관측, L2 로드밸런서, 클러스터 간 메시까지</td><td>eBPF로 커널 안에서 패킷 처리, XDP로 드라이버 단계 처리</td><td>Calico의 대안. kube-proxy(iptables, ipvs)를 대체. [변경] 2027년부터 Gateway API 구현체</td></tr>
-        <tr><td>kube-proxy, iptables, ipvs</td><td>Service 가상 IP로 온 패킷을 실제 파드로 보냄</td><td>커널 NAT 규칙(iptables), 커널 L4 로드밸런서(ipvs)</td><td>Cilium의 eBPF 경로가 대체하는 대상</td></tr>
+        <tr><td>kube-proxy<br>iptables<br>ipvs</td><td>Service 가상 IP로 온 패킷을 실제 파드로 보냄</td><td>커널 NAT 규칙(iptables), 커널 L4 로드밸런서(ipvs)</td><td>Cilium의 eBPF 경로가 대체하는 대상</td></tr>
         <tr><td>Gateway API</td><td>클러스터 밖 요청을 호스트와 경로로 서비스에 연결</td><td>L4/L7 라우팅을 역할별로 나눈 표준 API(인프라 담당, 클러스터 운영자, 앱 개발자)</td><td>Ingress의 후속 표준. 2023년 10월 GA, v1.7.0은 2026년 10월. [변경] 이미 쓰는 Cilium과 Istio를 구현체로 확정. 새 구성 요소를 따로 운영하지 않아도 되기 때문. v1.4 시험에서 Core 7개는 7종 모두, Extended 13개 중 Istio 13개, Cilium 12개 통과</td></tr>
         <tr><td>Ingress NGINX</td><td>Ingress API 구현, 가장 널리 쓰인 인그레스 컨트롤러</td><td>NGINX 리버스 프록시</td><td>[삭제] 지원 종료와 보안 업데이트 중단으로 제외. Gateway API 구현체로 대체</td></tr>
         <tr><td>NGINX Gateway Fabric</td><td>NGINX 엔진으로 Gateway API 구현</td><td>리버스 프록시</td><td>Ingress NGINX에서 옮기거나 교육용으로 유용한 구현체(대체 후보)</td></tr>
@@ -225,7 +226,7 @@
         <tr><td>k8gb</td><td>여러 클러스터 중 살아 있는 곳으로 사용자를 보냄</td><td>DNS 기반 글로벌 서버 로드밸런싱(GSLB)</td><td>MetalLB가 클러스터 하나의 입구라면, k8gb는 클러스터 여러 개 사이의 선택(보완). 하이브리드 클라우드 구성</td></tr>
         <tr><td>Istio</td><td>서비스 사이 트래픽 제어, mTLS, 관측</td><td>서비스 메시: 프록시가 통신을 가로채 L7 기능 제공</td><td>[변경] 2027년부터 Gateway API 구현체도 겸함. VirtualService, ServiceEntry 같은 자체 CRD 사용</td></tr>
         <tr><td>Envoy</td><td>Istio의 데이터 경로가 되는 프록시</td><td>L4/L7 프록시</td><td>Istio의 부품</td></tr>
-        <tr><td>Ambient Mesh, ztunnel</td><td>파드마다 붙던 사이드카 프록시의 CPU·메모리 부담</td><td>노드당 데몬(ztunnel, 제로 트러스트 터널)이 L4 암호화를 담당</td><td>사이드카 방식의 후속(2024년 GA). 같은 Istio 안의 다른 배포 모드</td></tr>
+        <tr><td>Ambient Mesh<br>ztunnel</td><td>파드마다 붙던 사이드카 프록시의 CPU·메모리 부담</td><td>노드당 데몬(ztunnel, 제로 트러스트 터널)이 L4 암호화를 담당</td><td>사이드카 방식의 후속(2024년 GA). 같은 Istio 안의 다른 배포 모드</td></tr>
         <tr><td>Kiali</td><td>서비스 사이 트래픽 흐름을 그림으로</td><td>메시 텔레메트리 시각화</td><td>Istio 보완 도구</td></tr>
       </tbody>
     </table></div>
@@ -261,11 +262,11 @@
       <thead><tr><th>기술</th><th>푸는 문제</th><th>CS 바탕</th><th>같은 칸 관계·변화</th></tr></thead>
       <tbody>
         <tr><td>Vault</td><td>비밀번호, API 키, 인증서를 중앙에서 저장하고 접근을 통제</td><td>암호화 저장소, 접근 정책, 감사, 동적 시크릿(요청 때마다 수명이 짧은 자격 증명 생성)</td><td>[변경] 칸 이름이 "키 관리 서비스"에서 "시크릿 관리"로. 2023년 8월 BSL 1.1로 바뀌었지만 일반 사용자에게 차이가 없고 국내 사례가 많아 유지. 장기적으로 동적 시크릿으로 전환 권장. HashiCorp를 인수한 IBM이 HCP Vault Secrets를 2026년 7월 1일 종료</td></tr>
-        <tr><td>External Secrets Operator (ESO)</td><td>Vault나 클라우드 시크릿 저장소의 값을 쿠버네티스 Secret으로 동기화</td><td>오퍼레이터, 조정 루프. GitOps 저장소에는 참조만 커밋</td><td>[추가] Vault만 있던 칸에 추가(보완). 평문 시크릿이 Git에 남지 않게 함. 다만 가져온 값도 Secret이 되어 etcd에 남으므로 저장 시 암호화, RBAC 최소화, 감사 로그가 함께 필요. kt cloud는 Vault, ESO, CSI 드라이버를 인프라 표준으로 채택</td></tr>
+        <tr><td>External Secrets Operator<small>(ESO)</small></td><td>Vault나 클라우드 시크릿 저장소의 값을 쿠버네티스 Secret으로 동기화</td><td>오퍼레이터, 조정 루프. GitOps 저장소에는 참조만 커밋</td><td>[추가] Vault만 있던 칸에 추가(보완). 평문 시크릿이 Git에 남지 않게 함. 다만 가져온 값도 Secret이 되어 etcd에 남으므로 저장 시 암호화, RBAC 최소화, 감사 로그가 함께 필요. kt cloud는 Vault, ESO, CSI 드라이버를 인프라 표준으로 채택</td></tr>
         <tr><td>OpenBao</td><td>Vault 라이선스 변경 이후의 오픈 소스 대안</td><td>Vault와 같은 모델</td><td>[알림] BSL 전 Vault 코드에서 시작한 포크(대체 후보). MPL 2.0, OpenSSF 샌드박스. Fermilab, NVIDIA, SAP 도입. GitLab이 2026년 10월 OpenBao 기반 Secrets Manager 출시. 공식 이전 절차는 Vault 1.14.1에서만 시험되어, 그 이후 버전이면 새 클러스터로 옮기는 방식을 고려. Vault Secrets Operator를 쓰면 ESO나 CSI로 바꿔야 함. 그림에는 넣지 않고 본문에서 소개</td></tr>
         <tr><td>etcd</td><td>쿠버네티스의 모든 상태 저장</td><td>Raft 합의 키-값 저장소</td><td>Secret이 실제로 저장되는 곳이라 암호화 대상</td></tr>
         <tr><td>KMS v2</td><td>etcd에 저장되는 Secret을 외부 키 관리 서비스로 암호화</td><td>봉투 암호화</td><td>1.29 GA. ESO와 함께 켜야 하는 기본 방어</td></tr>
-        <tr><td>Secrets Store CSI Driver, Vault Agent Injector</td><td>Secret 오브젝트를 만들지 않고 파드에 파일로 직접 전달</td><td>CSI 볼륨 마운트, 사이드카 주입</td><td>etcd에 남지 않게 하는 방식으로 권장(ESO의 대안 경로)</td></tr>
+        <tr><td>Secrets Store CSI Driver<br>Vault Agent Injector</td><td>Secret 오브젝트를 만들지 않고 파드에 파일로 직접 전달</td><td>CSI 볼륨 마운트, 사이드카 주입</td><td>etcd에 남지 않게 하는 방식으로 권장(ESO의 대안 경로)</td></tr>
       </tbody>
     </table></div>
 
@@ -275,7 +276,7 @@
       <tbody>
         <tr><td>Falco</td><td>실행 중인 컨테이너의 이상 행동(예상 밖 셸 실행, 민감 파일 접근)을 실시간 탐지</td><td>커널의 시스템 콜 이벤트를 규칙으로 검사</td><td>2024년 2월 CNCF 졸업. 사용 편의보다 안정성과 기능에 초점. 막는 것이 아니라 탐지하고 알리는 도구라 샌드박스(격리)와 보완 관계</td></tr>
         <tr><td>Kyverno</td><td>리소스를 만들 때 규칙 검사와 자동 수정</td><td>admission 단계 정책 엔진</td><td>[알림] 2026년 3월 졸업. 검사는 1.30 GA ValidatingAdmissionPolicy, 변경은 1.36 GA MutatingAdmissionPolicy로 내장 처리가 가능해져 정책 칸을 따로 두지 않고, 내장 기능이 부족할 때의 선택지로 소개. 1.20에 기존 정책 API와 호환되지 않는 변경이 있음</td></tr>
-        <tr><td>ValidatingAdmissionPolicy, MutatingAdmissionPolicy</td><td>외부 웹훅 없이 API 서버 안에서 정책 검사와 수정</td><td>CEL 식으로 쓰는 내장 admission 정책</td><td>Kyverno 같은 외부 정책 엔진을 상당 부분 대체하는 내장 기능</td></tr>
+        <tr><td>ValidatingAdmissionPolicy<br>MutatingAdmissionPolicy</td><td>외부 웹훅 없이 API 서버 안에서 정책 검사와 수정</td><td>CEL 식으로 쓰는 내장 admission 정책</td><td>Kyverno 같은 외부 정책 엔진을 상당 부분 대체하는 내장 기능</td></tr>
       </tbody>
     </table></div>
 
@@ -291,7 +292,7 @@
         <tr><td>Harbor</td><td>컨테이너 이미지와 차트를 사내에 저장하고 배포</td><td>OCI 레지스트리, 내용 주소 저장, 공급망 보안</td><td>가장 널리 쓰이는 사내 레지스트리. 클라우드 레지스트리와 동기화. 2.8부터 ChartMuseum 지원을 끝내고 OCI 표준 차트 관리로 바뀌어 메타데이터 부담이 줄고 성능이 향상</td></tr>
         <tr><td>ChartMuseum</td><td>Helm 차트 저장소</td><td>HTTP 차트 저장소</td><td>[종료] Harbor 2.8에서 지원 종료, OCI 방식으로 대체</td></tr>
         <tr><td>Trivy</td><td>이미지 안 패키지의 알려진 취약점 검사</td><td>취약점 데이터베이스 대조</td><td>Harbor에 번들</td></tr>
-        <tr><td>Cosign, Notation</td><td>이미지와 차트가 진짜 우리가 만든 것인지 서명과 검증</td><td>디지털 서명, 공급망 보안</td><td>서로 대체 관계의 서명 도구. OCI 차트에도 사용</td></tr>
+        <tr><td>Cosign<br>Notation</td><td>이미지와 차트가 진짜 우리가 만든 것인지 서명과 검증</td><td>디지털 서명, 공급망 보안</td><td>서로 대체 관계의 서명 도구. OCI 차트에도 사용</td></tr>
         <tr><td>Strimzi</td><td>쿠버네티스에서 Kafka 클러스터, 토픽, 사용자를 운영</td><td>오퍼레이터 패턴</td><td>CRD로 롤링 업데이트, 스케일링, Kafka Connect, MirrorMaker까지 관리</td></tr>
         <tr><td>Apache Kafka</td><td>서비스 사이 이벤트를 유실 없이 전달하고 다시 읽기</td><td>분산 append-only 로그, 파티션 복제</td><td>장애 시 재처리와 정합성 보장. KEDA가 큐 길이를 보고 소비자 수를 조절하는 짝</td></tr>
         <tr><td>ClickHouse</td><td>로그와 메트릭을 대량으로 저장하고 수 초 안에 분석</td><td>컬럼 기반 OLAP DBMS</td><td>Prometheus와 Grafana의 장기 저장소, Kafka 연계 파이프라인, 이상 탐지로 확장. 컬럼 저장이 왜 분석에 빠른지는 <a href="../data-format-parquet/">데이터 포맷 1편</a>과 같은 원리</td></tr>
@@ -327,7 +328,7 @@
         <tr><td>Fluent Bit</td><td>노드의 로그를 적은 자원으로 수집해 전송</td><td>로그 포워더, 입력 플러그인</td><td>가벼운 기본 선택. 대량 전송이 필요하면 Vector</td></tr>
         <tr><td>Datadog Vector</td><td>대량 로그 전송</td><td>ARC: 받는 쪽 응답 시간을 보고 동시 요청 수를 자동 조절(TCP 혼잡 제어와 비슷한 생각)</td><td>Fluent Bit의 대안</td></tr>
         <tr><td>OpenSearch</td><td>로그 전문 검색과 분석</td><td>역색인(Apache Lucene)</td><td>Elasticsearch에서 갈라진 프로젝트로 Apache 2.0을 유지한 것이 강점. Dashboards는 Kibana 파생. 짧은 기간 로그는 OpenSearch, 긴 기간은 Loki에 두는 혼합 전략</td></tr>
-        <tr><td>Elasticsearch, Kibana</td><td>로그 검색과 시각화</td><td>역색인</td><td>OpenSearch와 OpenSearch Dashboards의 원본</td></tr>
+        <tr><td>Elasticsearch<br>Kibana</td><td>로그 검색과 시각화</td><td>역색인</td><td>OpenSearch와 OpenSearch Dashboards의 원본</td></tr>
         <tr><td>Loki</td><td>오래 보관할 로그를 싸게 저장</td><td>본문이 아니라 레이블만 색인</td><td>검색은 느리지만 저장 비용이 낮아 OpenSearch를 보완</td></tr>
         <tr><td>Tempo</td><td>요청 경로를 따라 병목과 오류 찾기</td><td>분산 트레이싱. 태그를 색인하지 않고 Trace ID로만 저장해 비용 절감</td><td>상세 추적은 스팬을 직접 추가해야 함. AGPL-3.0</td></tr>
         <tr><td>Pyroscope</td><td>운영 중 코드의 CPU, 메모리, I/O 사용을 계속 기록</td><td>지속적 프로파일링(스택 샘플링)</td><td>2021년 Pyroscope와 2022년 Grafana Labs의 Phlare가 합쳐짐. AGPL-3.0</td></tr>
@@ -345,7 +346,7 @@
         <tr><td>KServe</td><td>모델 추론 서빙</td><td>KEDA 연동(0.15부터, 0.21에서 LLMInferenceService에 직접 설정), cert-manager 필요</td></tr>
         <tr><td>llm-d</td><td>분산 LLM 추론 서빙</td><td>1.0(2026년 10월)에서 자체 오토스케일러를 deprecated로 바꾸고 KEDA 채택</td></tr>
         <tr><td>GAIE</td><td>추론 요청 라우팅을 위한 Gateway API 확장</td><td>Istio와 Cilium의 Gateway API 구현이 지원</td></tr>
-        <tr><td>Agent Sandbox, Agent Substrate, OpenShell</td><td>AI 에이전트 실행 환경</td><td>샌드박스 런타임 칸(gVisor, Kata) 위에서 동작. E2B, Docker Sandboxes는 쿠버네티스 밖이라 범위 밖</td></tr>
+        <tr><td>Agent Sandbox<br>Agent Substrate<br>OpenShell</td><td>AI 에이전트 실행 환경</td><td>샌드박스 런타임 칸(gVisor, Kata) 위에서 동작. E2B, Docker Sandboxes는 쿠버네티스 밖이라 범위 밖</td></tr>
         <tr><td>MCP</td><td>에이전트가 외부 도구와 데이터에 연결하는 프로토콜</td><td>AI 장 설명에 등장</td></tr>
       </tbody>
     </table></div>

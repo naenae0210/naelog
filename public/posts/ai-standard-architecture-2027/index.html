@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AI 표준 아키텍처 2027을 CS로 읽기: 추론과 에이전트 플랫폼의 도구는 어느 칸에 있나 · naelog</title>
+  <meta name="description" content="「2027년 AI 표준 아키텍처」에 나온 도구를 메모리 계층, 캐시와 라우팅, 격리와 권한, 분산 스케줄링 같은 CS 기반으로 다시 읽습니다. 쿠버네티스 위에 AI 추론과 에이전트 플랫폼이 왜 필요해졌는지부터, 글에 나온 기술 전부를 칸별로 배치하고 같은 칸의 기술과 무엇이 다른지, 왜 빠지고 바뀌었는지 정리했습니다." />
+  <!-- 홈 목록에 쓰이는 정보 -->
+  <meta name="post:log" content="dev" />
+  <meta name="post:date" content="2026-12-22" />
+  <meta name="post:updated" content="2026-12-22" />
+  <meta name="post:category" content="AI Infra" />
+  <meta name="post:tags" content="AI 인프라, LLM 추론, 에이전트, 쿠버네티스, 아키텍처" />
+  <link rel="stylesheet" href="../../assets/naedevlog.css" />
+  <link rel="alternate" hreflang="en" href="../../en/posts/ai-standard-architecture-2027/" />
+  <script src="../../assets/site.js"></script>
+  <style>
+    /* 설명이 긴 표는 칸 안에서 줄바꿈한다 */
+    .table-wrap td:not(.num) { white-space: normal; min-width: 7em; }
+    .table-wrap th { white-space: nowrap; }
+    .table-wrap td:first-child { white-space: nowrap; font-weight: 600; }
+    .table-wrap td:first-child small { display: block; white-space: normal; font-weight: 400; font-size: 13px; color: var(--sub); }
+  </style>
+</head>
+<body>
+  <header class="site-header"><div class="inner">
+    <a class="logo" href="../../">naelog</a>
+    <nav class="nav">
+      <a href="../../dev/" aria-current="page">dev</a>
+      <a href="../../book/">book</a>
+      <a href="../../scrap/">scrap</a>
+    </nav>
+  </div></header>
+
+  <main class="wrap">
+    <div class="category">AI Infra</div>
+    <h1>AI 표준 아키텍처 2027을 CS로 읽기: 추론과 에이전트 플랫폼의 도구는 어느 칸에 있나</h1>
+    <p class="lead">쿠버네티스 위에 LLM을 올리고 에이전트를 돌리려면 새 칸이 열 개 넘게 필요합니다. 도구 이름은 낯설어도, 하나씩 뜯어보면 캐시를 어떻게 살릴지, 믿을 수 없는 코드를 어떻게 가둘지, 누가 누구인지를 어떻게 증명할지 같은 익숙한 CS 문제입니다.</p>
+    <div class="post-meta">
+      <span>2026.12.22</span><span class="dot"></span><span>27분</span>
+      <span class="tag">AI 인프라</span><span class="tag">LLM 추론</span><span class="tag">에이전트</span><span class="tag">쿠버네티스</span><span class="tag">아키텍처</span>
+    </div>
+
+    <a class="source" href="https://github.com/sysnet4admin/_Book_k8sInfra/tree/main/docs/k8s-stnd-arch/2027/ai" target="_blank" rel="noopener">
+      <span class="source-title">2027년 AI 표준 아키텍처</span>
+      <span class="source-by">조훈, 심근우, 문성주, 이성민 · GitHub, 2026년 12월</span>
+      <span class="source-url">github.com/sysnet4admin/_Book_k8sInfra</span></a>
+
+    <h2>AI를 쿠버네티스 위에 올리기 전에는 어떻게 했나</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>일</th><th>예전 방식</th><th>한계</th></tr></thead>
+      <tbody>
+        <tr><td>모델 학습</td><td>연구자마다 GPU 서버를 받아 직접 접속해 학습. 큰 곳은 HPC 스케줄러(Slurm 등)를 따로 운영</td><td>GPU가 팀마다 묶여 있어 놀아도 남이 못 씀. 학습 클러스터와 서비스 클러스터가 따로라 운영이 두 벌</td></tr>
+        <tr><td>모델 서빙</td><td>모델마다 웹 서버를 하나씩 띄우고 일반 로드밸런서 뒤에 둠</td><td>LLM은 요청마다 처리 시간과 메모리 사용이 크게 달라, 요청 수만 고르게 나누는 일반 로드밸런서로는 GPU가 한쪽만 붐빔. 모델 가중치가 수십~수백 GiB라 서버를 늘리는 데 수 분</td></tr>
+        <tr><td>LLM 사용</td><td>외부 API를 앱 코드에서 직접 호출</td><td>키, 비용, 요청 한도, 데이터 반출을 앱마다 따로 관리. 사내 모델과 외부 모델을 섞어 쓰기 어려움</td></tr>
+        <tr><td>에이전트</td><td>스크립트 하나가 도구를 직접 호출하며 한 프로세스에서 돎</td><td>모델이 만든 코드를 서버에서 그대로 실행. 도구마다 연동 코드를 따로 짜야 하고, 에이전트가 "누구의 권한으로" 움직이는지 증명할 방법이 없음</td></tr>
+      </tbody>
+    </table></div>
+    <p>원글은 2026년에 학습보다 <strong>추론과 에이전트</strong>가 더 주목받았다고 보고 AI 장을 이 둘 중심으로 새로 그렸습니다. KubeCon의 AI 트랙 이름이 "AI + ML"에서 "AI Inference + Agentic"을 거쳐, 2027년 유럽 행사에서는 "Agentic AI"와 "AI Inference and Infrastructure"로 바뀐 것을 근거로 듭니다. 에이전트용 오픈소스 재단 AAIF가 2025년 12월에 출범했고, 주요 프로젝트가 연달아 1.0을 냈습니다. 원글은 인포월드 칼럼의 취지("인프라를 직접 구성하고 싶지 않은 것과, 안정적으로 동작하는 인프라가 필요 없는 것은 서로 다른 이야기")를 빌려, 에이전트에도 안정적인 플랫폼이 필요하다고 말합니다. 칼럼이 소개한 초상은행 사례에서는 플랫폼 정비 후 가속기 평균 사용률이 35%에서 60% 이상으로 오르고, 비슷한 모델의 100만 토큰당 추론 비용이 60% 넘게 줄었습니다.</p>
+
+    <h2>AI 플랫폼이 서 있는 CS 기반</h2>
+    <p>쿠버네티스 장 글의 네 기반(운영체제, 분산 시스템, 네트워크, 보안)은 그대로 깔려 있고, AI 장에는 다섯 가지가 더해집니다.</p>
+
+    <h3>메모리 계층과 캐시: 추론이 느리고 비싼 이유</h3>
+    <p>LLM 추론의 병목은 계산이 아니라 <strong>메모리</strong>입니다. 답의 토큰 하나를 만들 때마다 가중치 전체를 GPU 메모리에서 읽어야 하고, 대화 앞부분의 계산 결과를 <strong>KV 캐시</strong>로 들고 있어야 합니다(<a href="../llm-serving-memory/">LLM 서빙 1편</a>, <a href="../llm-serving-runtime/">2편</a>). 그래서 추론 엔진은 운영체제가 메모리를 다루는 방식을 빌려 옵니다. vLLM의 PagedAttention은 가상 메모리의 페이지처럼 KV 캐시를 블록으로 나눠 관리하고, 같은 앞부분(프롬프트)을 공유하는 요청은 캐시를 재사용합니다. 캐시가 더 커지면 GPU 메모리, CPU 메모리, 디스크로 내려가는 <strong>계층형 캐시</strong>가 됩니다.</p>
+
+    <h3>캐시를 아는 라우팅: 로드밸런싱의 새 기준</h3>
+    <p>캐시를 재사용하려면 같은 앞부분을 가진 요청이 <strong>그 캐시가 있는 서버로</strong> 가야 합니다. 이것은 웹 캐시에서 쓰던 <strong>캐시 친화(affinity) 라우팅</strong>과 같은 문제이고, 여기에 서버의 현재 부하(대기열 길이, KV 캐시 사용량)를 함께 봐야 합니다. 라운드로빈은 요청을 고르게 나누지만 캐시를 깨뜨립니다. 원글이 추론 라우팅 칸을 따로 둔 이유이고, llm-d Router를 쓴 구글 Gemini 트래픽에서 프리픽스 캐시 적중률이 35%에서 70%로 올랐다는 사례가 이 원리의 효과입니다. 또 프롬프트를 읽는 단계(prefill, 계산 중심)와 답을 쓰는 단계(decode, 메모리 중심)는 성격이 달라서, 서로 다른 서버에 나눠 맡기는 <strong>P/D 분리</strong>도 등장합니다. CPU 파이프라인의 단계 분리와 같은 생각입니다.</p>
+
+    <h3>격리와 최소 권한: 믿을 수 없는 코드를 돌리는 법</h3>
+    <p>에이전트는 모델이 만든 코드와 명령을 실행합니다. 아무도 검토하지 않은 코드입니다. 그래서 운영체제의 격리 장치가 층층이 쓰입니다. 시스템 콜을 대신 처리하는 사용자 공간 커널(gVisor), 커널을 따로 주는 경량 VM(Kata), 프로세스가 접근할 수 있는 파일과 네트워크를 스스로 좁히는 리눅스 보안 모듈(Landlock) 같은 것입니다. 여기에 "필요한 권한만, 필요한 동안만"이라는 <strong>최소 권한</strong> 원칙이 붙습니다.</p>
+
+    <h3>워크로드 신원과 위임: 에이전트는 누구인가</h3>
+    <p>사람은 SSO로 로그인하지만, 에이전트는 사람이 아닙니다. 에이전트가 도구를 부를 때 "이 호출은 어떤 워크로드가, 어떤 사용자를 대신해 하는 것인가"를 증명해야 합니다. 앞의 것은 <strong>워크로드 신원</strong>(비밀번호 대신 플랫폼이 발급하는 짧은 수명의 인증서나 토큰), 뒤의 것은 <strong>권한 위임</strong>(OAuth처럼 사용자의 일부 권한을 토큰으로 넘김) 문제입니다.</p>
+
+    <h3>분산 스케줄링과 프로토콜: 큰 모델과 많은 도구</h3>
+    <p>한 GPU에 들어가지 않는 모델은 여러 노드에 나눠 돌려야 하고, 이 파드들은 <strong>함께 떠야만</strong> 의미가 있습니다(쿠버네티스 장의 갱 스케줄링). 에이전트 쪽에서는 모델 N개와 도구 M개를 서로 잇는 연동이 N×M개로 늘어나는 문제가 있어, 중간에 <strong>표준 프로토콜</strong> 하나를 두어 N+M개로 줄입니다. USB가 기기마다 다른 케이블을 하나로 바꾼 것과 같은 해법이고, MCP가 그 역할입니다.</p>
+
+    <h3>그래서 누구에게 무엇이 좋아지나</h3>
+    <ul>
+      <li><strong>AI 플랫폼 팀:</strong> 학습, 추론, 에이전트를 같은 쿠버네티스 위에서 운영해 GPU를 한 풀로 나눠 씁니다. 사용률이 오르고 운영이 한 벌로 줄어듭니다.</li>
+      <li><strong>서비스 개발자:</strong> 사내 모델과 외부 모델을 같은 게이트웨이로 부르고, 키와 예산, 한도는 게이트웨이가 관리합니다. 모델을 바꿔도 앱 코드는 그대로입니다.</li>
+      <li><strong>보안 담당자:</strong> 에이전트가 실행하는 코드는 샌드박스 안에서, 도구 호출은 신원과 권한이 확인된 뒤에만 일어납니다. 무슨 일이 있었는지 트레이스로 남습니다.</li>
+      <li><strong>비용 책임자:</strong> 캐시를 살리는 라우팅과 이벤트 기반 확장으로 같은 GPU에서 더 많은 요청을 처리합니다.</li>
+    </ul>
+
+    <h2>큰 그림: 에이전트, 게이트웨이, 모델, 학습의 네 층</h2>
+    <p>원글의 칸들을 CS 관점으로 묶으면 아래처럼 쌓입니다. 위로 갈수록 사용자와 에이전트에 가깝고, 맨 아래는 쿠버네티스 장 전체입니다. 원글은 AI 장이 쿠버네티스 장 칸을 그대로 쓰는 곳을 <strong>연결부</strong>로, 쿠버네티스 장 칸에 기능을 더해 쓰는 곳(현재는 추론 라우팅의 GAIE 한 곳)을 <strong>확장 연결부</strong>로 따로 표시했습니다.</p>
+    <figure class="figure">
+      <svg viewBox="0 0 700 400" role="img" aria-label="AI 장의 층: 에이전트 층, 게이트웨이와 라우팅, 모델 층, 학습과 MLOps, 그 아래 쿠버네티스 장, 그리고 세로로 관측" font-family="Pretendard Variable, Pretendard, sans-serif">
+        <!-- 강조 #3182f6 / 보조 #90c2ff / 회색 #b0b8c1 / 박스 fill #fff stroke #e5e8eb / 글씨 #191f28 #4e5968 #8b95a1 -->
+        <g font-size="13">
+          <rect x="20" y="10" width="560" height="98" rx="8" fill="#fff" stroke="#d1d6db"></rect>
+          <text x="34" y="30" fill="#191f28" font-weight="700">에이전트 층</text>
+          <g font-size="11" fill="#4e5968">
+            <rect x="34" y="40" width="128" height="26" rx="5" fill="#f2f4f6" stroke="#d1d6db"></rect><text x="98" y="57" text-anchor="middle">연결 규약 (MCP)</text>
+            <rect x="170" y="40" width="128" height="26" rx="5" fill="#f2f4f6" stroke="#d1d6db"></rect><text x="234" y="57" text-anchor="middle">신원과 인가</text>
+            <rect x="306" y="40" width="128" height="26" rx="5" fill="#f2f4f6" stroke="#d1d6db"></rect><text x="370" y="57" text-anchor="middle">MCP 서버 운영</text>
+            <rect x="442" y="40" width="128" height="26" rx="5" fill="#f2f4f6" stroke="#d1d6db"></rect><text x="506" y="57" text-anchor="middle">검색과 메모리</text>
+            <rect x="34" y="72" width="536" height="26" rx="5" fill="#f2f4f6" stroke="#d1d6db"></rect><text x="302" y="89" text-anchor="middle">에이전트 실행 환경 (런타임, 코드 실행, 행동 제한, 샌드박스 수명)</text>
+          </g>
+          <rect x="20" y="116" width="560" height="64" rx="8" fill="#fff" stroke="#d1d6db"></rect>
+          <text x="34" y="136" fill="#191f28" font-weight="700">게이트웨이와 라우팅</text>
+          <g font-size="11" fill="#4e5968">
+            <rect x="34" y="144" width="264" height="26" rx="5" fill="#f2f4f6" stroke="#d1d6db"></rect><text x="166" y="161" text-anchor="middle">AI 에이전트 게이트웨이</text>
+            <rect x="306" y="144" width="264" height="26" rx="5" fill="#f2f4f6" stroke="#d1d6db"></rect><text x="438" y="161" text-anchor="middle">추론 라우팅 (캐시를 아는 분배)</text>
+          </g>
+          <rect x="20" y="188" width="560" height="64" rx="8" fill="#3182f6"></rect>
+          <text x="34" y="208" fill="#fff" font-weight="700">모델 층</text>
+          <g font-size="11" fill="#191f28">
+            <rect x="34" y="216" width="172" height="26" rx="5" fill="#fff"></rect><text x="120" y="233" text-anchor="middle">추론 서빙</text>
+            <rect x="214" y="216" width="172" height="26" rx="5" fill="#fff"></rect><text x="300" y="233" text-anchor="middle">추론 엔진</text>
+            <rect x="394" y="216" width="176" height="26" rx="5" fill="#fff"></rect><text x="482" y="233" text-anchor="middle">모델 저장과 적재</text>
+          </g>
+          <rect x="20" y="260" width="560" height="44" rx="8" fill="#fff" stroke="#d1d6db"></rect>
+          <text x="34" y="280" fill="#191f28" font-weight="700">학습과 MLOps</text><text x="34" y="296" fill="#8b95a1" font-size="11">분산 학습, 파이프라인, 실험 기록</text>
+          <rect x="20" y="314" width="560" height="74" rx="8" fill="#f2f4f6" stroke="#d1d6db"></rect>
+          <text x="34" y="336" fill="#191f28" font-weight="700">쿠버네티스 장 (연결부)</text>
+          <text x="34" y="356" fill="#4e5968" font-size="11">가속기 관리, 작업 큐(Kueue), 자동 확장(KEDA), 샌드박스 런타임(gVisor, Kata),</text>
+          <text x="34" y="374" fill="#4e5968" font-size="11">Gateway API(Istio, Cilium), 레지스트리(Harbor), 인증(Keycloak), 로그 저장소(OpenSearch)</text>
+          <rect x="592" y="10" width="90" height="378" rx="8" fill="#90c2ff"></rect>
+          <text x="637" y="190" fill="#191f28" font-weight="700" text-anchor="middle">관측</text>
+          <text x="637" y="210" fill="#191f28" font-size="11" text-anchor="middle">LLM 트레이스</text>
+          <text x="637" y="226" fill="#191f28" font-size="11" text-anchor="middle">메트릭, GPU</text>
+        </g>
+      </svg>
+      <figcaption>원글의 칸을 이 글에서 다시 묶은 것입니다. 요청은 위에서 아래로, 에이전트 → 게이트웨이 → 라우팅 → 서빙 → 엔진 순서로 흐릅니다.</figcaption>
+    </figure>
+
+    <h3>2026년판에서 무엇이 바뀌었나</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>변화</th><th>대상</th><th>이유 (원글 기준)</th></tr></thead>
+      <tbody>
+        <tr><td>신설</td><td>AI 장 전체</td><td>추론과 에이전트가 주목받으며 쿠버네티스 장 위의 층으로 새로 그림</td></tr>
+        <tr><td>이관<br>분리</td><td>Kubeflow → Kubeflow Trainer, Kubeflow Pipelines</td><td>학습과 배포가 AI 워크로드와 직접 이어져 쿠버네티스 장에서 이동. kubeflow/kubeflow 저장소에서 2025년 11월 마지막 구성 요소 코드가 빠져 안내용만 남아, 구성 요소를 따로 그림</td></tr>
+        <tr><td>제외</td><td>Katib</td><td>2026년 11월 1일 deprecated. 하이퍼파라미터 튜닝은 Kubeflow Trainer의 OptimizationJob(알파)이 이어받음</td></tr>
+        <tr><td>제외</td><td>kagent, K8sGPT, HolmesGPT</td><td>운영을 돕는 에이전트(AIOps)와 에이전트 프레임워크는 플랫폼 그림에서 뺌</td></tr>
+        <tr><td>제외</td><td>Redis, Valkey, Qdrant, Chroma, Weaviate, Mem0</td><td>Redis는 8부터 라이선스 선택제이고 오퍼레이터가 상용, Valkey 오퍼레이터는 운영 단계 아님. 나머지는 별도 해설에서 설명</td></tr>
+        <tr><td>보류</td><td>A2A, AI 게이트웨이 후보 4종, OpenSandbox</td><td>1.0이 나왔거나 사용자가 많아도 쿠버네티스 운영 사례, API 안정성, 보안 이력이 아직 부족</td></tr>
+        <tr><td>이름 변경</td><td>Envoy AI Gateway → Agent Router, Run:ai Model Streamer → Model Streamer</td><td>관리 주체와 이름이 바뀜(각각 2026년 9월)</td></tr>
+        <tr><td>유지</td><td>vLLM</td><td>2026년판의 "LLM 서빙 표준에 가깝다"는 판단이 1년 뒤에도 유효</td></tr>
+      </tbody>
+    </table></div>
+    <p>원글의 선정 기준은 스타 같은 외형 지표, 쿠버네티스 AI 적합성 프로그램 준수, 관리형 쿠버네티스(GKE, EKS, AKS, OpenShift) 제공 여부, 커뮤니티 기여 추이, 라이선스, 성숙도(1.0 여부, API 버전, 호환성이 깨진 이력)입니다. 아래 표의 "같은 칸 관계·변화" 열에 이 판단 근거를 함께 적었습니다. 위에서 아래로, 요청이 흐르는 순서대로 봅니다.</p>
+
+    <h2>에이전트 연결 규약: 모델과 도구 사이의 USB</h2>
+    <p>에이전트가 쓰는 도구(파일, DB, 사내 API)를 모델마다, 프레임워크마다 따로 연동하면 조합이 폭발합니다. 그래서 도구 쪽을 표준 <strong>RPC 프로토콜</strong> 뒤에 두고, 에이전트는 그 프로토콜만 압니다. 에이전트와 에이전트 사이의 일 맡기기도 같은 방식으로 표준화하려는 움직임이 있습니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>기술</th><th>푸는 문제</th><th>CS 바탕</th><th>같은 칸 관계·변화</th></tr></thead>
+      <tbody>
+        <tr><td>MCP</td><td>에이전트가 도구, 리소스, 프롬프트를 한 가지 방식으로 호출</td><td>JSON-RPC 기반 클라이언트-서버 프로토콜</td><td>사실상 표준. SDK 10종 중 7종이 1.0 이상, npm 설치 월 3억 회 초과(CI 포함). GKE 원격 MCP 서버, EKS MCP Server(미리 보기), OpenShift 5.0 MCP 서버. 2026-07-28 명세에서 세션과 initialize 단계를 없애 스티키 세션이 필요 없어졌지만 이전 명세와 호환되지 않는 부분이 생김. Roots, Sampling, Logging, HTTP+SSE는 deprecated(최소 12개월 유지). 다음 명세는 2027년 3월 목표, 이후 매년 3월과 9월. 라이선스 MIT에서 Apache 2.0으로 전환 중</td></tr>
+        <tr><td>A2A</td><td>에이전트가 다른 에이전트에게 일을 맡김</td><td>에이전트 카드(능력 광고), 태스크 단위 위임 프로토콜</td><td>[유망, 보류] MCP가 에이전트와 도구 사이라면 A2A는 에이전트와 에이전트 사이(보완). 1.0.0은 2026년 3월. Google Cloud Agent Registry(GKE 레이블로 자동 등록), AWS Agent Registry. 0.3과 1.0이 함께 쓰이고 쿠버네티스 운영 사례를 찾지 못해 선정 보류</td></tr>
+      </tbody>
+    </table></div>
+    <p>원리는 <a href="../llm-agent-loop/">LLM 에이전트 1편</a>의 tool calling과 같습니다. 모델은 "이 도구를 이 인자로"를 고르기만 하고, 실제 호출은 MCP 클라이언트가 MCP 서버로 보냅니다. MCP는 그 도구 목록과 호출 형식을 표준으로 만든 것입니다.</p>
+
+    <h2>에이전트 신원과 MCP 인가: 이 호출은 누가 하는가</h2>
+    <p>에이전트가 MCP 서버를 부를 때 두 가지를 확인해야 합니다. 부르는 <strong>워크로드가 누구인지</strong>(워크로드 신원), 그리고 <strong>어떤 사용자의 어떤 권한으로</strong> 부르는지(위임된 인가)입니다. 비밀번호를 파드에 심는 대신 플랫폼이 짧은 수명의 신원 증명서를 자동으로 발급하는 것이 핵심입니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>기술</th><th>푸는 문제</th><th>CS 바탕</th><th>같은 칸 관계·변화</th></tr></thead>
+      <tbody>
+        <tr><td>SPIFFE</td><td>워크로드에 플랫폼과 무관한 표준 신원(ID 형식과 증명서 형식) 부여</td><td>워크로드 신원 규격, X.509 또는 JWT 형식의 SVID</td><td>규격. 구현체가 SPIRE</td></tr>
+        <tr><td>SPIRE</td><td>파드가 정말 그 워크로드인지 확인하고 SVID를 자동 발급, 갱신</td><td>노드와 워크로드 증명(attestation), 짧은 수명 인증서</td><td>1.0은 2021년. OpenShift zero trust workload identity manager가 2026년 1월 정식. 에이전트 용도의 운영 사례는 아직 못 찾음</td></tr>
+        <tr><td>GKE Agent Identity</td><td>GKE 에이전트에 SPIFFE 형식 ID 부여</td><td>관리형 워크로드 신원</td><td>미리 보기. 앤트로픽도 JWT-SVID를 발급하는 SPIFFE 구현체와의 연동을 안내(원글 서술)</td></tr>
+        <tr><td>Keycloak</td><td>MCP 서버 앞에서 토큰을 발급하고 검증하는 인가 서버</td><td>OAuth 2.1 인가 서버</td><td>쿠버네티스 장 연결부. 26.4부터 MCP 인가 서버 기능. 적합성 표에서 지원이 확인된 것은 2025-03-26 명세뿐이고 그 이후는 실험, 미리 보기 단계</td></tr>
+        <tr><td>OAuth 2.1</td><td>사용자의 일부 권한을 토큰으로 에이전트에 넘김</td><td>권한 위임 프로토콜</td><td>MCP 인가의 기반. MCP에서 인가는 선택 사항</td></tr>
+      </tbody>
+    </table></div>
+    <p>SPIFFE/SPIRE가 "이 파드는 누구인가"를, Keycloak과 OAuth가 "이 사용자를 대신해 무엇을 해도 되는가"를 맡아 서로 보완합니다. 쿠버네티스 장의 Pod Certificates가 파드 간 mTLS용 인증서를 다룬 것과 같은 방향입니다.</p>
+
+    <h2>MCP 서버 운영: 도구 서버도 워크로드다</h2>
+    <p>MCP 서버는 결국 사내 API와 파일에 접근하는 프로그램이라, 아무렇게나 띄우면 권한이 넓은 프로세스가 곳곳에 생깁니다. 그래서 MCP 서버를 <strong>격리된 컨테이너</strong>로 띄우고 쿠버네티스 리소스로 선언해 관리합니다. 쿠버네티스 장의 오퍼레이터 패턴이 그대로 쓰입니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>기술</th><th>푸는 문제</th><th>CS 바탕</th><th>같은 칸 관계·변화</th></tr></thead>
+      <tbody>
+        <tr><td>ToolHive</td><td>MCP 서버를 격리 컨테이너로 띄우고, 여러 서버를 하나의 게이트웨이(vMCP)로 묶고, 레지스트리로 관리</td><td>오퍼레이터와 CRD, 격리 실행, 게이트웨이를 통한 집약</td><td>[유망] 이 칸의 대표. Red Hat OpenShift 블로그 소개, Stacklok의 상용판. 1.0 이전(v0.70.1)이고 2026년에만 호환이 깨지는 릴리스가 17번이라 유망 표시</td></tr>
+        <tr><td>kmcp<br>Dapr<br>MCP Lifecycle Operator</td><td>같은 이름(MCPServer)의 리소스로 MCP 서버 수명 관리</td><td>오퍼레이터와 CRD</td><td>ToolHive와 같은 문제를 푸는 대안. MCP Lifecycle Operator는 kubernetes-sigs 프로젝트. 원글은 참고로만 소개</td></tr>
+        <tr><td>K8sGPT<br>HolmesGPT</td><td>클러스터 문제를 진단하고 설명하는 운영 에이전트</td><td>AIOps</td><td>그림에서 제외하고 오픈소스 도구로 소개. HolmesGPT는 AKS Agentic CLI의 기반</td></tr>
+        <tr><td>kagent</td><td>쿠버네티스용 에이전트 프레임워크</td><td>에이전트 실행 프레임워크</td><td>그림에서 제외(별도 해설 참조). 1.0부터 Agent Substrate 위에서 실행</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>검색과 메모리: 에이전트의 장기 기억</h2>
+    <p>에이전트가 사내 문서를 근거로 답하거나 지난 대화를 기억하려면 <strong>벡터 검색</strong>이 필요합니다(<a href="../llm-agent-rag-workflow/">LLM 에이전트 2편</a>의 RAG). CS로는 고차원 벡터 사이 거리로 가까운 것을 찾는 <strong>근사 최근접 이웃(ANN) 색인</strong> 문제이고, 이것을 기존 DB의 확장으로 할지 전용 분산 시스템으로 할지가 이 칸의 선택입니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>기술</th><th>푸는 문제</th><th>CS 바탕</th><th>같은 칸 관계·변화</th></tr></thead>
+      <tbody>
+        <tr><td>pgvector</td><td>PostgreSQL 안에서 벡터 저장과 유사도 검색</td><td>DB 확장, ANN 색인</td><td>[유망] 사용자 층이 가장 넓고 AWS, Azure, GCP 관리형 PostgreSQL이 모두 지원. CloudNativePG standard 이미지에 포함. 이미지 볼륨으로 붙이려면 PostgreSQL 18, 쿠버네티스 1.35, containerd 2.1 이상 필요. 최근 90일 기여자 1명이라는 점이 지속성 리스크</td></tr>
+        <tr><td>Milvus</td><td>수십억 벡터를 여러 노드에 나눠 저장하고 검색</td><td>분산 벡터 DB, WAL(선행 기록 로그)로 쓰기 내구성</td><td>[유망] 작은 규모는 pgvector가 간편하고, 큰 규모는 Milvus(대체 관계). 무료 공식 오퍼레이터가 있는 유일한 전용 벡터 DB. AWS AI on EKS에서 메모리 저장소로 사용. 2.6부터 WAL을 Pulsar나 Kafka 대신 자체 Woodpecker로 처리하지만 여전히 etcd와 MinIO가 필요</td></tr>
+        <tr><td>OpenSearch</td><td>로그 저장소를 벡터 검색에도 활용</td><td>역색인 + 벡터 검색</td><td>쿠버네티스 장 연결부. 이미 운영 중이면 새 시스템 없이 시작 가능</td></tr>
+        <tr><td>CloudNativePG</td><td>쿠버네티스에서 PostgreSQL 운영</td><td>오퍼레이터</td><td>pgvector를 담는 그릇</td></tr>
+        <tr><td>Redis<br>Valkey</td><td>캐시와 빠른 키-값 저장</td><td>인메모리 저장소</td><td>칸에서는 제외. 다만 LiteLLM과 Langfuse가 의존성으로 함께 설치. Redis 8부터 RSALv2, SSPLv1, AGPLv3 중 선택이고 오퍼레이터는 상용, Valkey 오퍼레이터는 운영 단계 아님</td></tr>
+        <tr><td>Qdrant<br>Chroma<br>Weaviate<br>Mem0</td><td>벡터 DB, 에이전트 메모리 계층</td><td>ANN 색인, 메모리 추상화</td><td>그림에서 제외(별도 해설). Mem0 계열에서는 2025년 이후 커뮤니티 버전 중단 사례가 있었다고 언급</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>에이전트 실행 환경: 믿을 수 없는 코드를 위한 다섯 겹</h2>
+    <p>원글은 이 칸을 다섯 겹으로 나눕니다. 위에서부터 에이전트를 촘촘히 돌리는 <strong>고밀도 런타임</strong>, 코드를 실행해 주는 <strong>코드 실행 샌드박스</strong>, 파일과 네트워크와 명령을 막는 <strong>행동 제한</strong>, 샌드박스를 만들고 치우는 <strong>수명 관리</strong>, 그리고 맨 아래 커널 수준 격리인 <strong>샌드박스 런타임</strong>(쿠버네티스 장)입니다. 격리를 한 겹에 맡기지 않고 여러 겹으로 쌓는 것은 보안의 <strong>심층 방어</strong> 원칙입니다.</p>
+    <figure class="figure">
+      <svg viewBox="0 0 700 250" role="img" aria-label="에이전트 실행 환경의 두 경로: Agent Sandbox를 거쳐 쿠버네티스 샌드박스 런타임을 쓰는 경로와, Agent Substrate가 워커 파드 안에서 gVisor나 Kata를 직접 실행하는 경로" font-family="Pretendard Variable, Pretendard, sans-serif">
+        <!-- 강조 #3182f6 / 보조 #90c2ff / 회색 #b0b8c1 / 박스 fill #fff stroke #e5e8eb / 글씨 #191f28 #4e5968 #8b95a1 -->
+        <defs><marker id="sb-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#b0b8c1"></path></marker></defs>
+        <text x="20" y="20" fill="#191f28" font-size="13" font-weight="700">경로 1: 에이전트마다 파드 하나</text>
+        <g font-size="12" text-anchor="middle">
+          <rect x="20" y="32" width="150" height="40" rx="8" fill="#fff" stroke="#d1d6db"></rect><text x="95" y="56" fill="#191f28">OpenShell (행동 제한)</text>
+          <rect x="200" y="32" width="150" height="40" rx="8" fill="#3182f6"></rect><text x="275" y="56" fill="#fff" font-weight="700">Agent Sandbox</text>
+          <rect x="380" y="32" width="150" height="40" rx="8" fill="#fff" stroke="#d1d6db"></rect><text x="455" y="50" fill="#191f28">격리 파드</text><text x="455" y="64" fill="#8b95a1" font-size="11">runtimeClassName</text>
+          <rect x="560" y="32" width="120" height="40" rx="8" fill="#f2f4f6" stroke="#d1d6db"></rect><text x="620" y="50" fill="#191f28">gVisor, Kata</text><text x="620" y="64" fill="#8b95a1" font-size="11">쿠버네티스 장</text>
+        </g>
+        <text x="20" y="128" fill="#191f28" font-size="13" font-weight="700">경로 2: 워커 파드 하나에 에이전트 여럿</text>
+        <g font-size="12" text-anchor="middle">
+          <rect x="20" y="140" width="150" height="40" rx="8" fill="#fff" stroke="#d1d6db"></rect><text x="95" y="164" fill="#191f28">에이전트 (액터)</text>
+          <rect x="200" y="140" width="150" height="40" rx="8" fill="#90c2ff"></rect><text x="275" y="164" fill="#191f28" font-weight="700">Agent Substrate</text>
+          <rect x="380" y="140" width="300" height="40" rx="8" fill="#fff" stroke="#d1d6db"></rect><text x="530" y="158" fill="#191f28">워커 파드 안에서 runsc 또는 Kata 게스트를</text><text x="530" y="173" fill="#191f28">직접 실행 (쿠버네티스 런타임 미경유)</text>
+        </g>
+        <g stroke="#b0b8c1" stroke-width="1.5" fill="none" marker-end="url(#sb-ar)">
+          <path d="M170 52 H198"></path><path d="M350 52 H378"></path><path d="M530 52 H558"></path>
+          <path d="M170 160 H198"></path><path d="M350 160 H378"></path>
+        </g>
+        <text x="20" y="214" fill="#4e5968" font-size="12">경로 2는 쉬는 에이전트를 스냅샷으로 내려 두고 다른 에이전트를 같은 워커에 번갈아 올립니다.</text>
+        <text x="20" y="232" fill="#4e5968" font-size="12">운영체제가 프로세스를 메모리에서 내렸다가 다시 올리는 것과 같은 생각입니다.</text>
+      </svg>
+      <figcaption>같은 격리 런타임(gVisor, Kata)을 쓰지만, 쿠버네티스를 거치느냐 워커 안에서 직접 부르느냐가 다릅니다.</figcaption>
+    </figure>
+    <div class="table-wrap"><table>
+      <thead><tr><th>기술</th><th>푸는 문제</th><th>CS 바탕</th><th>같은 칸 관계·변화</th></tr></thead>
+      <tbody>
+        <tr><td>Agent Substrate</td><td>수많은 에이전트를 적은 파드에 촘촘히 돌림(고밀도 런타임)</td><td>액터 모델, 체크포인트와 복원(쉬는 액터는 스냅샷), 시분할 스케줄링</td><td>1.0.0은 2026년 11월 5일, GKE Standard 1.37 이상에서 11월 9일 정식. kagent 1.0이 이 위에서 실행. 워커 안에서 runsc나 Kata 게스트를 직접 실행(Kata microVM은 /dev/kvm 필요). 저장소는 2026년 5월 생성, 커밋의 약 77%가 Google로 추정. API 서버와 PostgreSQL을 따로 운영해야 함. CNCF 샌드박스 프로젝트</td></tr>
+        <tr><td>OpenSandbox</td><td>에이전트가 코드를 실행할 수 있는 API 플랫폼</td><td>원격 실행 API, 격리 실행</td><td>[유망, 미선정] 최근 90일 기여자 131명으로 칸 안에서 가장 활발. E2B 호환 API는 선택 기능이고 초안. 관리형 지원과 운영 사례를 못 찾았고 CRD v1alpha1, 1.1과 1.2가 연달아 호환이 깨짐. AAIF 호스팅 프로젝트</td></tr>
+        <tr><td>OpenShell</td><td>에이전트가 건드릴 수 있는 파일, 네트워크, 명령을 정책으로 제한</td><td>최소 권한, 리눅스 Landlock(프로세스가 스스로 접근 범위를 좁힘)</td><td>[유망] NVIDIA가 공개, 2026년 9월 CNCF 샌드박스. OpenShift AI 3.5 개발자 미리 보기. v0.1.10, NVIDIA 커밋 약 64%. Landlock 기본 보호를 반드시 켜기 때문에 gVisor 런타임에서 시작에 실패한다는 외부 측정이 두 건. Agent Sandbox의 Sandbox API를 씀(보완)</td></tr>
+        <tr><td>Agent Sandbox</td><td>에이전트마다 격리된 파드 하나를 주고, 미리 준비한 샌드박스를 배정하고 정리</td><td>쿠버네티스 API로 수명 관리, 웜 풀(미리 준비된 자원)</td><td>쿠버네티스 SIG Apps 프로젝트. 1.0.0은 2026년 8월. GKE Agent Sandbox 정식, AWS AI on EKS, OpenShift 기술 미리 보기. Google 커밋 약 33%로 칸 안에서 가장 분산. API v1beta1, v0.5.0과 v1.0.0에서 호환이 깨짐. Agent Substrate와는 "파드 하나에 에이전트 하나" 대 "파드 하나에 에이전트 여럿"의 대안 관계</td></tr>
+        <tr><td>gVisor<br>Kata Containers</td><td>커널 수준 격리</td><td>사용자 공간 커널, 경량 VM</td><td>쿠버네티스 장 연결부. 관리형마다 RuntimeClass 이름이 다름(GKE: gvisor, microvm / AKS: kata-vm-isolation / OpenShift: kata). AI 적합성 workload_sandboxing이 1.37 권장에서 1.38 필수로</td></tr>
+        <tr><td>E2B</td><td>코드 실행 샌드박스 SaaS</td><td>원격 실행 API</td><td>쿠버네티스 밖 서비스라 범위 밖. OpenSandbox가 E2B 호환 API를 제안</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>AI 에이전트 게이트웨이: 모델 호출의 관문</h2>
+    <p>앱과 에이전트가 여러 모델(사내, 외부)과 MCP 서버를 부르는 길목에 <strong>리버스 프록시</strong>를 하나 세워 키, 예산, 토큰 한도, 안전 검사를 한곳에서 처리합니다. 웹의 API 게이트웨이와 같은 자리이지만, 요청 수가 아니라 <strong>토큰 수</strong>로 한도를 세고 프롬프트 내용을 검사한다는 점이 다릅니다. 원글은 후보 네 개를 모두 소개했지만, 쿠버네티스에 이 칸의 표준 API가 아직 없고 보안 이력과 API 안정성이 부족해 <strong>하나도 선정하지 않았습니다</strong>.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>기술</th><th>푸는 문제</th><th>CS 바탕</th><th>같은 칸 관계·변화</th></tr></thead>
+      <tbody>
+        <tr><td>agentgateway</td><td>LLM 프록시(가상 키, 토큰 한도, 예산), 추론 라우팅, MCP와 A2A 프록시를 하나로</td><td>Rust로 쓴 L7 프록시 데이터 플레인 + Gateway API 컨트롤러</td><td>[미선정] 1.0은 2026년 3월. GAIE 1.6 적합성 시험 전부 통과, DNB와 iFLYTEK 사례. 다만 Solo.io 커밋 약 69%, CRD 전부 v1alpha1, 2026년 보안 권고 7건(MCP 관련 5건). kgateway의 AI 기능이 이쪽으로 이관</td></tr>
+        <tr><td>Agent Router</td><td>Envoy Gateway 위에서 토큰 한도, 추론 백엔드, MCP 프록시</td><td>Envoy 기반 L7 프록시</td><td>[미선정] 원래 Tetrate와 Bloomberg의 Envoy AI Gateway가 2026년 9월 이름과 관리 주체를 바꿈(API 그룹엔 옛 이름이 남음). 1.0은 2026년 6월이고 1.x 동안 v1beta1 CRD 호환을 약속, 특정 회사 과반이 없고 Bloomberg가 운영에 사용. 다만 2026년 보안 권고 24건</td></tr>
+        <tr><td>LiteLLM</td><td>100개 넘는 모델 제공자의 API를 OpenAI 형식 하나로 통일, 가상 키와 예산</td><td>어댑터 패턴, API 프록시</td><td>[미선정] 사용자는 가장 많지만 쿠버네티스 API가 없고, 5명 넘는 SSO, 감사 로그, RBAC은 상용 키가 필요. 2026년 보안 권고 30건(심각 5건), 3월과 10월 공급망 사고. 10월에는 악성 버전이 PyPI에 올라가고 Docker Hub와 GHCR의 latest 태그가 약 2시간 반 동안 악성 이미지를 가리킴. 원글은 버전 고정을 권고</td></tr>
+        <tr><td>NeMo Guardrails</td><td>입력, 출력, 대화 흐름, 도구 호출에 안전 규칙 적용</td><td>규칙 기반 필터, 정책 엔진</td><td>[미선정] NVIDIA. 앞의 셋이 "길목"이라면 이것은 길목에 붙이는 "검사기"(보완). GKE Inference Gateway 문서에 병용 안내, OpenShift AI 제공. v0.25.0, 최근 1년 호환이 깨진 변경 18건</td></tr>
+        <tr><td>Apigee<br>API Management<br>MaaS</td><td>관리형 AI 게이트웨이</td><td>관리형 API 게이트웨이</td><td>GKE는 Apigee, AKS는 API Management, OpenShift는 MaaS. 관리형 환경이면 이쪽이 대안</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>추론 라우팅: 캐시가 있는 서버로 보내기</h2>
+    <p>앞에서 본 대로 LLM 요청은 <strong>같은 앞부분의 KV 캐시가 남아 있는 서버</strong>로 가야 빠르고 쌉니다. 이 칸의 도구들은 쿠버네티스 Gateway API에 "모델 서버 묶음"과 "그중 어디로 보낼지 고르는 확장 지점"을 더해, 일반 L7 라우팅을 캐시와 부하를 아는 라우팅으로 바꿉니다. 원글은 이 칸을 쿠버네티스 장 Gateway API 구현체(Istio, Cilium)에 기능을 더하는 <strong>확장 연결부</strong>로 그렸습니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>기술</th><th>푸는 문제</th><th>CS 바탕</th><th>같은 칸 관계·변화</th></tr></thead>
+      <tbody>
+        <tr><td>GAIE<small>(Gateway API Inference Extension)</small></td><td>모델 서버 묶음(InferencePool)과, 요청마다 보낼 파드를 고르는 확장 지점(EPP)을 Gateway API에 추가</td><td>L7 라우팅의 플러그인 지점, 표준 적합성 시험</td><td>확장 연결부. InferencePool v1은 2025년 9월. GKE Inference Gateway 정식(2025년 9월), AKS 미리 보기, SageMaker HyperPod, OpenShift AI도 기반 제공. 쿠버네티스 장 구현체 중 Istio는 GAIE 1.5 통과, Cilium은 1.21 사전 릴리스 베타</td></tr>
+        <tr><td>llm-d Router</td><td>파드 부하, KV 캐시와 프리픽스 캐시, 우선순위를 보고 보낼 파드 선택</td><td>캐시 친화 라우팅, 부하 인식 로드밸런싱</td><td>GAIE EPP의 대표 구현체(GAIE가 규격, 이것이 구현). 1.0.0은 2026년 10월, 최근 90일 기여자 196명, 커밋이 Google, IBM, Red Hat에 고르게 분산. GKE Inference Gateway의 기반이고 AKS Application Gateway for Containers가 운영 EPP로 사용. Gemini 트래픽에서 프리픽스 캐시 적중률 35% → 70%</td></tr>
+        <tr><td>vLLM Semantic Router</td><td>요청 내용을 보고 어떤 모델로 보낼지 선택(쉬운 질문은 작은 모델로)</td><td>내용 기반 분류, 모델 라우팅</td><td>[유망] llm-d Router가 "같은 모델의 어느 파드"를 고른다면, 이것은 "어느 모델"을 고름. GAIE와 llm-d Router 앞단에 둘 수 있음(보완). 관리형 지원을 못 찾아 2028년판에서 다시 판단</td></tr>
+        <tr><td>Istio<br>Cilium</td><td>Gateway API 구현체</td><td>L7 프록시, eBPF</td><td>쿠버네티스 장 연결부. GAIE 지원 수준을 구현체별로 확인 필요</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>학습과 MLOps: 여러 GPU를 한 번에 잡는 일</h2>
+    <p>분산 학습은 여러 노드의 GPU가 <strong>동시에 떠서 서로 통신</strong>해야 진행됩니다. 일부만 뜨면 나머지를 기다리며 GPU가 놉니다. 그래서 이 칸의 도구들은 쿠버네티스 장의 Kueue(갱 스케줄링)와 짝을 이루고, 학습 작업 묶음을 하나의 리소스로 선언합니다. MLOps 쪽은 실험 결과를 기록하고 재현하는 일(실험 추적, 모델 레지스트리)과 단계를 이어 붙이는 일(파이프라인, DAG 실행)입니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>기술</th><th>푸는 문제</th><th>CS 바탕</th><th>같은 칸 관계·변화</th></tr></thead>
+      <tbody>
+        <tr><td>Kubeflow (전체)</td><td>쿠버네티스 위 ML 플랫폼 묶음</td><td>-</td><td>[이관] 쿠버네티스 장 MLOps 칸에서 AI 장으로. kubeflow/kubeflow 저장소는 2025년 11월 구성 요소 코드가 빠져 안내용만 남아, 구성 요소(Trainer, Pipelines)를 따로 그림. 2026년 CNCF 졸업</td></tr>
+        <tr><td>Kubeflow Trainer</td><td>분산 학습과 미세 조정 작업을 TrainJob 하나로 선언</td><td>작업 템플릿(TrainingRuntime) → JobSet 생성, 갱 스케줄링과 연계</td><td>OpenShift AI 3.3부터 정식, AI 적합성 robust_controller의 기본 오퍼레이터. 다만 CRD가 모두 v1alpha1이고 2.1~2.4 마이너마다 호환이 깨짐(OpenShift AI 3.5는 2.1.0, 최신은 2.4.0)</td></tr>
+        <tr><td>JobSet</td><td>여러 Job을 하나의 묶음으로 관리</td><td>작업 그룹</td><td>SIG의 별도 프로젝트지만 Trainer가 내부에서 써서 그림에는 없음</td></tr>
+        <tr><td>Katib</td><td>하이퍼파라미터 자동 탐색</td><td>탐색 알고리즘, 실험 반복</td><td>[제외] 2026년 11월 1일 deprecated. Trainer의 OptimizationJob(알파, 기능 게이트 필요)이 후속</td></tr>
+        <tr><td>KubeRay</td><td>Ray 클러스터, 작업, 서비스를 쿠버네티스 리소스로</td><td>오퍼레이터, Ray의 분산 실행(태스크와 액터)</td><td>Trainer가 "학습 작업"이라면 KubeRay는 범용 분산 실행(대체 또는 병용). ray.io/v1을 2023년 1.0부터 유지해 API가 안정적. GKE 애드온, AKS 관리형 확장(미리 보기), OpenShift AI 정식. 적합성 제출 41개 중 18개가 robust_controller 근거로 KubeRay 기재</td></tr>
+        <tr><td>Ray Train</td><td>Ray 위의 분산 학습 라이브러리</td><td>분산 데이터 병렬 학습</td><td>KubeRay 위에서 실행</td></tr>
+        <tr><td>Kubeflow Pipelines</td><td>데이터 준비, 학습, 평가 단계를 워크플로로 정의하고 실행</td><td>DAG 실행</td><td>내부 엔진은 Argo Workflows. 1.0은 2020년, 2.x 계속. OpenShift AI 3.5의 "AI Pipelines". v1 지원은 Kubeflow 27.03 배포판에서 제거 예정</td></tr>
+        <tr><td>Argo Workflows</td><td>쿠버네티스 위 DAG 워크플로 엔진</td><td>DAG 스케줄링</td><td>Kubeflow Pipelines의 내부 엔진으로만 등장</td></tr>
+        <tr><td>MLflow</td><td>실험 기록, 모델 레지스트리, 생성형 AI 트레이스와 평가</td><td>메타데이터 저장, 재현성</td><td>[유망] SageMaker AI, Azure ML, Databricks, OpenShift AI 3.4 이후 지원. Kubeflow KEP-897(2026년 5월 수용)이 기본 실험 관리 도구로 제안. 다만 Kubeflow 연동은 실험 단계, 최근 90일 커밋 약 48%가 Databricks. 생성형 AI 트레이스 기능 때문에 관측 칸과도 겹치지만 이 칸에 배치</td></tr>
+        <tr><td>Kueue</td><td>작업 큐와 갱 스케줄링</td><td>입장 제어</td><td>쿠버네티스 장 연결부</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>추론 서빙: 모델을 서비스로 만드는 층</h2>
+    <p>추론 엔진 하나를 띄우는 것과, 그것을 <strong>여러 복제본, 여러 노드, 자동 확장, 버전 교체</strong>까지 갖춘 서비스로 운영하는 것은 다른 일입니다. 큰 모델은 한 노드에 안 들어가 여러 노드에 나눠 띄우고(텐서·파이프라인 병렬), 이 파드들은 리더 하나와 워커 여럿이 한 단위로 움직여야 합니다. 이 칸은 엔진을 감싸는 <strong>제어 평면</strong>입니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>기술</th><th>푸는 문제</th><th>CS 바탕</th><th>같은 칸 관계·변화</th></tr></thead>
+      <tbody>
+        <tr><td>KServe</td><td>모델 서빙을 쿠버네티스 API 하나(InferenceService, 생성형은 LLMInferenceService)로 선언</td><td>선언형 서빙 API, 조정 루프</td><td>OpenShift AI 모델 서빙의 기반, Bloomberg, Netflix, NVIDIA, Tesla 등이 도입사로 등록. LLMInferenceService는 내부적으로 llm-d 기반(상위 API와 하위 스택 관계). 0.15부터 KEDA 연동, 0.21에서 LLM 서빙에 KEDA 직접 설정. 다만 v0.21.0(0.x), LLMInferenceService v1alpha2, Red Hat 커밋 약 84%</td></tr>
+        <tr><td>llm-d</td><td>분산 추론 스택: vLLM 엔진 앞뒤에 라우터, P/D 분리, 계층형 KV 캐시, 멀티노드, 자동 확장</td><td>단계 분리(prefill과 decode), 계층형 캐시, 캐시 친화 라우팅</td><td>1.0.0은 2026년 10월 20일. GKE Inference Gateway와 OpenShift AI 정식, AKS는 기술 미리 보기, Tesla 운영 사용. P/D 분리는 vLLM 문서상 아직 실험 기능. 자동 확장은 자체 컨트롤러(llm-d-autoscaling)를 deprecated로 바꾸고 KEDA 기본 구성으로 전환</td></tr>
+        <tr><td>LeaderWorkerSet<small>(LWS)</small></td><td>리더 파드 하나와 워커 파드 여럿을 한 단위로 생성, 재시작, 확장</td><td>그룹 단위 생명주기(멀티노드 추론의 갱 단위)</td><td>쿠버네티스 SIG Apps. API가 처음부터 v1, 1.0.0은 2026년 10월. KServe 멀티노드와 llm-d가 내부에서 쓰고 NVIDIA NIM 멀티노드도 사용. 대부분 함께 설치되어 그림에는 표시하지 않음</td></tr>
+        <tr><td>KEDA</td><td>대기열 길이나 메트릭으로 서빙 복제본 수 조절</td><td>이벤트 기반 제어 루프</td><td>쿠버네티스 장 연결부. llm-d 기본 구성, KServe LLM 서빙, AKS와 SageMaker HyperPod의 추론 확장도 KEDA</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>추론 엔진: GPU에서 토큰을 만드는 프로그램</h2>
+    <p>추론 엔진은 GPU 메모리에 모델과 KV 캐시를 올려 두고, 들어오는 요청들을 <strong>연속 배칭</strong>(끝난 요청 자리에 새 요청을 바로 끼워 넣기)으로 묶어 처리합니다. 메모리를 페이지 단위로 관리해 낭비를 줄이고, 같은 앞부분은 캐시를 공유합니다. 원리는 <a href="../llm-serving-runtime/">LLM 서빙 2편</a>에서 자세히 다뤘습니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>기술</th><th>푸는 문제</th><th>CS 바탕</th><th>같은 칸 관계·변화</th></tr></thead>
+      <tbody>
+        <tr><td>vLLM</td><td>GPU에서 LLM을 높은 처리량으로 서빙</td><td>PagedAttention(가상 메모리식 KV 캐시 관리), 연속 배칭, 프리픽스 캐시</td><td>[유지] 2026년판의 "LLM 서빙 표준에 가깝다"는 판단 유지. GKE Inference Quickstart에 이름이 나오는 유일한 모델 서버, EKS 문서의 첫 추천, AKS KAITO가 지원하는 유일한 엔진, OpenShift AI 서빙 런타임. NVIDIA NIM, AMD, Intel, AWS Trainium, Google TPU용 추론 소프트웨어도 vLLM 엔진을 씀. 최근 90일 기여자 1,296명. 다만 0.x이고 약 2주마다 나오는 마이너 버전에 호환이 깨지는 변경과 보안 권고가 많아 버전 고정 권고</td></tr>
+        <tr><td>SGLang</td><td>OpenAI 호환 API로 LLM 서빙, 구조화된 생성과 캐시 재사용에 강점</td><td>프리픽스 캐시 공유, 연속 배칭</td><td>[유망] vLLM의 대안. LinkedIn 추천 시스템에서 50개 항목 일괄 랭킹 지연 69% 감소. GKE 튜토리얼, EKS 가이드, llm-d 1.0이 vLLM과 함께 검증. 다만 AKS KAITO와 OpenShift AI는 미지원, v0.5.x. 기본 엔진은 여전히 vLLM</td></tr>
+        <tr><td>NVIDIA NIM<br>KAITO</td><td>관리형, 패키지형 추론 배포</td><td>-</td><td>NIM은 내부에 vLLM 엔진, KAITO는 AKS의 모델 배포 도구로 vLLM만 지원. vLLM이 사실상 표준이 된 근거로 등장</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>모델 저장과 적재: 수백 GiB를 빨리 GPU에 올리기</h2>
+    <p>모델 가중치는 수십~수백 GiB입니다. 서빙 파드가 늘 때마다 이것을 저장소에서 받아 GPU에 올리는 시간이 곧 <strong>콜드 스타트</strong>입니다. CS로는 세 가지 해법이 있습니다. 모델을 컨테이너 이미지처럼 <strong>표준 아티팩트</strong>로 묶어 레지스트리로 배포하기, 받으면서 바로 올리는 <strong>스트리밍과 병렬 I/O</strong>(다운로드와 적재를 겹치기), 많은 노드가 같은 파일을 받을 때 노드끼리 나눠 주는 <strong>P2P 배포</strong>(BitTorrent와 같은 원리)입니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>기술</th><th>푸는 문제</th><th>CS 바탕</th><th>같은 칸 관계·변화</th></tr></thead>
+      <tbody>
+        <tr><td>ModelPack</td><td>모델 가중치를 OCI 아티팩트로 묶는 표준 규격</td><td>OCI 아티팩트, 내용 주소 저장</td><td>[유망] Harbor 2.13부터 모델 아티팩트 인식, 2.14부터 미리 받기(preheat). Dragonfly, KitOps, Docker Model Runner, CRI-O도 지원. 다만 정식 릴리스가 없고 최근 90일 규격 저장소 병합 1건(문서), Harbor를 모델 저장소로 쓰는 공개 사례를 못 찾음. containerd는 일반 OCI 아티팩트를 이미지 볼륨으로 마운트하지 못함</td></tr>
+        <tr><td>Harbor</td><td>모델 아티팩트 저장과 배포</td><td>OCI 레지스트리</td><td>쿠버네티스 장 연결부</td></tr>
+        <tr><td>Model Streamer</td><td>S3, GCS, Azure Blob의 safetensors를 여러 스레드로 읽어 GPU에 바로 적재</td><td>병렬 I/O, 다운로드와 적재의 파이프라이닝</td><td>[이름 변경] 2026년 9월 "Run:ai Model Streamer"에서 변경. vLLM과 SGLang이 runai_streamer 형식으로 지원, GKE와 EKS 문서, AKS 블로그 소개. 운영 사례는 못 찾았고 커밋의 약 95%가 NVIDIA와 Run:ai. ModelPack과 달리 레지스트리 없이 오브젝트 스토리지에서 바로 읽음(대안 경로)</td></tr>
+        <tr><td>Dragonfly</td><td>많은 노드가 같은 모델이나 이미지를 동시에 받을 때 저장소 부담을 노드끼리 나눔</td><td>P2P 파일 배포</td><td>[유망] Hugging Face(hf://)와 ModelScope(modelscope://)에서 직접 받고 Harbor preheat 지원. Ant Group, Alibaba, Datadog 사용. 다만 두 저장소 모두 최근 90일 커밋의 70~80%가 한 사람이고 관리형 쿠버네티스 문서에서 못 찾음. ModelPack과 함께 쓰는 보완 관계</td></tr>
+        <tr><td>KitOps<br>Docker Model Runner</td><td>모델을 OCI 아티팩트로 다루는 도구</td><td>OCI 아티팩트</td><td>ModelPack 규격을 지원하는 도구로 등장</td></tr>
+        <tr><td>safetensors</td><td>가중치를 안전하고 빠르게 읽을 수 있는 파일 형식</td><td>메모리 맵 가능한 텐서 형식</td><td>Model Streamer가 읽는 형식</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>LLM과 에이전트 관측: 확률적인 시스템을 보는 법</h2>
+    <p>LLM 시스템은 같은 입력에도 다른 답을 내고, 실패가 오류 코드가 아니라 "엉뚱한 답"으로 나타납니다. 그래서 일반 관측(메트릭, 로그) 위에 <strong>프롬프트, 도구 호출, 토큰, 비용을 단계별로 남기는 트레이스</strong>와, 답의 질을 재는 <strong>평가</strong>가 필요합니다(<a href="../llm-agent-production/">LLM 에이전트 3편</a>). 원글은 이 칸 전체에 유망 표시를 붙였습니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>기술</th><th>푸는 문제</th><th>CS 바탕</th><th>같은 칸 관계·변화</th></tr></thead>
+      <tbody>
+        <tr><td>OpenTelemetry</td><td>LLM 호출과 에이전트 단계를 표준 트레이스로 전송</td><td>OTLP, 분산 트레이싱</td><td>쿠버네티스 장 연결부. vLLM과 llm-d가 사용</td></tr>
+        <tr><td>OpenTelemetry GenAI 시맨틱 규약</td><td>LLM 호출을 기록하는 속성 이름 표준(gen_ai.*)</td><td>스키마 표준화</td><td>아직 Development 단계로 안정 일정 미정. OpenInference도 함께 쓰여 그림에는 규약 이름을 넣지 않음</td></tr>
+        <tr><td>OpenInference</td><td>LLM 트레이스 속성 규약</td><td>스키마 표준화</td><td>GenAI 규약과 병존하는 대안</td></tr>
+        <tr><td>Prometheus</td><td>추론 서비스 메트릭(대기열, 지연, 처리량)</td><td>시계열 DB</td><td>쿠버네티스 장 연결부. AI 적합성 제출 41개 중 24개가 사용</td></tr>
+        <tr><td>DCGM Exporter</td><td>GPU 사용률, 메모리, 온도</td><td>하드웨어 메트릭 수집</td><td>쿠버네티스 장 연결부(GPU Operator가 설치). 41개 중 23개가 가속기 메트릭으로 사용</td></tr>
+        <tr><td>Langfuse</td><td>LLM과 에이전트 트레이스, 평가, 프롬프트 관리</td><td>트레이스 저장과 분석(내부 저장소는 ClickHouse)</td><td>[유망] 직접 설치하는 LLM 관측 도구 중 사용자가 가장 많음. 2026년 1월 ClickHouse가 인수하며 엔터프라이즈 라이선스 범위가 넓어짐. v4는 ClickHouse 25.12 이상이 필요하고 다중 샤드 미지원, 공식 지원 구성은 ClickHouse Cloud, BYOC, ClickHouse 쿠버네티스 오퍼레이터</td></tr>
+        <tr><td>Arize<br>Traceloop<br>Galileo<br>Helicone</td><td>LLM 관측 도구</td><td>-</td><td>2026년에 인수된 LLM 관측 도구로 언급. 이 칸의 시장이 빠르게 정리되는 중이라는 근거</td></tr>
+        <tr><td>MLflow</td><td>생성형 AI 트레이스와 평가</td><td>-</td><td>관측 기능이 있지만 학습 칸에 배치</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>쿠버네티스 장으로 이어지는 것들</h2>
+    <p>AI 장의 맨 아래 칸은 쿠버네티스 장 전체를 가리킵니다. 쿠버네티스 장 글에서 2027년판에 새로 생긴 칸들이 사실 대부분 이 AI 장을 받치려고 생겼다는 점이 두 글을 이어 읽으면 보입니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>쿠버네티스 장 칸</th><th>AI 장에서 쓰는 곳</th></tr></thead>
+      <tbody>
+        <tr><td>가속기 관리<small>(GPU Operator, DRA, DCGM Exporter)</small></td><td>추론 엔진과 학습이 GPU를 받고, 관측 칸이 GPU 메트릭을 읽음</td></tr>
+        <tr><td>작업 큐 (Kueue)</td><td>분산 학습(Trainer, KubeRay)의 갱 스케줄링</td></tr>
+        <tr><td>이벤트 기반 자동 확장<small>(KEDA)</small></td><td>추론 서빙(llm-d, KServe)의 복제본 수 조절</td></tr>
+        <tr><td>샌드박스 런타임<small>(gVisor, Kata)</small></td><td>에이전트 실행 환경의 맨 아래 격리</td></tr>
+        <tr><td>Gateway API 구현체<small>(Istio, Cilium)</small></td><td>추론 라우팅(GAIE)의 확장 연결부</td></tr>
+        <tr><td>인증 (Keycloak)</td><td>MCP 인가 서버</td></tr>
+        <tr><td>컨테이너 레지스트리<small>(Harbor)</small></td><td>모델 아티팩트(ModelPack) 저장과 preheat</td></tr>
+        <tr><td>관측<small>(Prometheus, OpenTelemetry, OpenSearch)</small></td><td>추론 메트릭, LLM 트레이스, 벡터 검색</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>정리</h2>
+    <div class="summary"><ul>
+      <li>AI 장은 학습보다 추론과 에이전트가 중심이 된 흐름을 반영해 쿠버네티스 장 위에 새로 그린 층이고, 원글 스스로 1년 앞을 내다본 "예측"이라고 밝힙니다.</li>
+      <li>추론 쪽의 CS 핵심은 메모리입니다. KV 캐시를 페이지처럼 관리하는 엔진(vLLM), 캐시가 있는 서버로 보내는 라우팅(GAIE, llm-d Router), 단계를 나누고 계층형 캐시를 쓰는 서빙 스택(llm-d)이 모두 이 문제를 풉니다.</li>
+      <li>에이전트 쪽의 CS 핵심은 격리와 신원입니다. 프로토콜(MCP)로 연결을 표준화하고, 워크로드 신원(SPIFFE/SPIRE)과 위임 인가(OAuth, Keycloak)로 "누가 무엇을"을 증명하고, 여러 겹의 샌드박스로 믿을 수 없는 코드를 가둡니다.</li>
+      <li>AI 게이트웨이처럼 사용자가 많아도 표준 API, 보안 이력, 호환성이 부족한 칸은 선정을 보류했습니다. 인기보다 지속성과 안정성을 본다는 쿠버네티스 장과 같은 기준입니다.</li>
+      <li>쿠버네티스 장의 새 칸(가속기, 작업 큐, KEDA, 샌드박스)은 대부분 AI 장을 받치려고 생겼고, 두 장은 하나의 플랫폼으로 이어 읽어야 합니다.</li>
+    </ul></div>
+
+    <h3>참고 자료</h3>
+    <ul>
+      <li><a href="https://github.com/sysnet4admin/_Book_k8sInfra/tree/main/docs/k8s-stnd-arch/2027/ai">2027년 AI 표준 아키텍처 (GitHub, 조훈, 심근우, 문성주, 이성민)</a></li>
+      <li><a href="https://yozm.wishket.com/magazine/detail/4066/">요즘IT: 2027년 쿠버네티스 표준 아키텍처</a></li>
+      <li><a href="https://modelcontextprotocol.io/">Model Context Protocol</a></li>
+      <li><a href="https://gateway-api-inference-extension.sigs.k8s.io/">Gateway API Inference Extension</a></li>
+      <li><a href="https://spiffe.io/">SPIFFE</a></li>
+    </ul>
+  </main>
+  <footer class="site-footer">naelog · dev</footer>
+  <script src="../../assets/edit.js"></script>
+</body>
+</html>

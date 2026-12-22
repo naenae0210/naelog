@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Reading the 2027 AI standard architecture through CS: where each inference and agent platform tool fits · naelog</title>
+  <meta name="description" content="The tools in the 2027 AI standard architecture, reread through CS foundations like the memory hierarchy, cache-aware routing, isolation and privilege, and distributed scheduling. From why an AI inference and agent platform on Kubernetes became necessary, to placing every technology by slot, how it differs from others in the same slot, and why it was dropped or changed." />
+  <!-- 홈 목록에 쓰이는 정보 -->
+  <meta name="post:log" content="dev" />
+  <meta name="post:date" content="2026-12-22" />
+  <meta name="post:updated" content="2026-12-22" />
+  <meta name="post:category" content="AI Infra" />
+  <meta name="post:tags" content="AI infrastructure, LLM inference, Agents, Kubernetes, Architecture" />
+  <link rel="stylesheet" href="../../../assets/naedevlog.css" />
+  <link rel="alternate" hreflang="ko" href="../../../posts/ai-standard-architecture-2027/" />
+  <script src="../../../assets/site.js"></script>
+  <style>
+    /* 설명이 긴 표는 칸 안에서 줄바꿈한다 */
+    .table-wrap td:not(.num) { white-space: normal; min-width: 7em; }
+    .table-wrap th { white-space: nowrap; }
+    .table-wrap td:first-child { white-space: nowrap; font-weight: 600; }
+    .table-wrap td:first-child small { display: block; white-space: normal; font-weight: 400; font-size: 13px; color: var(--sub); }
+  </style>
+</head>
+<body>
+  <header class="site-header"><div class="inner">
+    <a class="logo" href="../../">naelog</a>
+    <nav class="nav">
+      <a href="../../dev/" aria-current="page">dev</a>
+      <a href="../../book/">book</a>
+      <a href="../../scrap/">scrap</a>
+    </nav>
+  </div></header>
+
+  <main class="wrap">
+    <div class="category">AI Infra</div>
+    <h1>Reading the 2027 AI standard architecture through CS: where each inference and agent platform tool fits</h1>
+    <p class="lead">Putting LLMs on Kubernetes and running agents takes more than ten new slots. The tool names may be unfamiliar, but take them apart and they're familiar CS problems: how to keep caches warm, how to contain untrusted code, how to prove who is who.</p>
+    <div class="post-meta">
+      <span>2026.12.22</span><span class="dot"></span><span>27 min</span>
+      <span class="tag">AI infrastructure</span><span class="tag">LLM inference</span><span class="tag">Agents</span><span class="tag">Kubernetes</span><span class="tag">Architecture</span>
+    </div>
+
+    <a class="source" href="https://github.com/sysnet4admin/_Book_k8sInfra/tree/main/docs/k8s-stnd-arch/2027/ai" target="_blank" rel="noopener">
+      <span class="source-title">2027 AI Standard Architecture (in Korean)</span>
+      <span class="source-by">Hoon Jo (조훈), 심근우, 문성주, 이성민 · GitHub, December 2026</span>
+      <span class="source-url">github.com/sysnet4admin/_Book_k8sInfra</span></a>
+
+    <h2>How AI was run before putting it on Kubernetes</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Work</th><th>The old way</th><th>Limits</th></tr></thead>
+      <tbody>
+        <tr><td>Model training</td><td>Each researcher gets a GPU server and logs in to train. Larger shops run a separate HPC scheduler (Slurm etc.)</td><td>GPUs are tied to teams, so idle ones can't be used by others. Training and serving clusters are separate, so operations are doubled</td></tr>
+        <tr><td>Model serving</td><td>One web server per model, behind an ordinary load balancer</td><td>LLM requests vary hugely in processing time and memory, so an ordinary load balancer that just spreads request counts leaves some GPUs crowded. Model weights are tens to hundreds of GiB, so adding a server takes minutes</td></tr>
+        <tr><td>Using LLMs</td><td>App code calls external APIs directly</td><td>Keys, cost, rate limits and data egress managed separately per app. Hard to mix in-house and external models</td></tr>
+        <tr><td>Agents</td><td>A single script calls tools directly, all in one process</td><td>Model-generated code runs as is on the server. Every tool needs its own integration code, and there's no way to prove "on whose authority" an agent acts</td></tr>
+      </tbody>
+    </table></div>
+    <p>The article judges that in 2026 <strong>inference and agents</strong> drew more attention than training, and redrew the AI chapter around those two. As evidence it cites KubeCon's AI track names moving from "AI + ML" to "AI Inference + Agentic", and in the 2027 Europe event to "Agentic AI" and "AI Inference and Infrastructure". AAIF, an open source foundation for agents, launched in December 2025, and major projects released 1.0 one after another. Borrowing the point of an InfoWorld column ("not wanting to build infrastructure yourself and not needing infrastructure that runs reliably are two different things"), the article argues agents need a reliable platform too. In the China Merchants Bank case the column describes, after the platform was put in order, average accelerator utilization rose from 35% to over 60%, and inference cost per million tokens for similar models fell by more than 60%.</p>
+
+    <h2>The CS foundations of an AI platform</h2>
+    <p>The four foundations from the Kubernetes chapter post (operating systems, distributed systems, networking, security) are still underneath, and the AI chapter adds five more.</p>
+
+    <h3>Memory hierarchy and caches: why inference is slow and expensive</h3>
+    <p>The bottleneck of LLM inference is not compute but <strong>memory</strong>. Every output token requires reading all the weights from GPU memory, and the computed results for earlier parts of the conversation must be held as the <strong>KV cache</strong> (<a href="../llm-serving-memory/">LLM Serving part 1</a>, <a href="../llm-serving-runtime/">part 2</a>). So inference engines borrow how operating systems manage memory. vLLM's PagedAttention manages the KV cache in blocks like virtual memory pages, and requests sharing the same prefix (prompt) reuse the cache. When the cache grows further, it becomes a <strong>tiered cache</strong> spilling from GPU memory to CPU memory to disk.</p>
+
+    <h3>Cache-aware routing: a new criterion for load balancing</h3>
+    <p>To reuse the cache, requests with the same prefix must go <strong>to the server holding that cache</strong>. This is the same problem as the <strong>cache affinity routing</strong> used for web caches, combined with the server's current load (queue length, KV cache usage). Round robin spreads requests evenly but breaks the cache. That's why the article gives inference routing its own slot, and the case where Google's Gemini traffic using llm-d Router raised the prefix cache hit rate from 35% to 70% shows the effect of this principle. Also, reading the prompt (prefill, compute-bound) and writing the answer (decode, memory-bound) behave differently, so <strong>P/D disaggregation</strong>, assigning them to different servers, appears too. It's the same idea as separating stages in a CPU pipeline.</p>
+
+    <h3>Isolation and least privilege: how to run untrusted code</h3>
+    <p>Agents run code and commands written by models: code nobody reviewed. So operating system isolation mechanisms are stacked layer on layer: a user-space kernel that handles system calls on the host's behalf (gVisor), a lightweight VM with its own kernel (Kata), and a Linux security module that lets a process narrow the files and network it can reach (Landlock). On top sits the <strong>least privilege</strong> principle: only the permissions needed, only for as long as needed.</p>
+
+    <h3>Workload identity and delegation: who is the agent</h3>
+    <p>People log in with SSO, but agents aren't people. When an agent calls a tool, it must prove "which workload is making this call, on behalf of which user". The first is <strong>workload identity</strong> (short-lived certificates or tokens issued by the platform instead of passwords); the second is <strong>delegated authorization</strong> (handing over part of a user's permissions as a token, as in OAuth).</p>
+
+    <h3>Distributed scheduling and protocols: big models and many tools</h3>
+    <p>A model that doesn't fit on one GPU must be split across several nodes, and those pods only make sense <strong>if they start together</strong> (gang scheduling from the Kubernetes chapter). On the agent side, connecting N models to M tools takes N×M integrations, so a single <strong>standard protocol</strong> in the middle reduces that to N+M. It's the same fix USB brought to per-device cables, and MCP plays that role.</p>
+
+    <h3>So who gains what</h3>
+    <ul>
+      <li><strong>AI platform teams:</strong> Run training, inference and agents on the same Kubernetes and share GPUs as one pool. Utilization rises and operations shrink to a single stack.</li>
+      <li><strong>Service developers:</strong> Call in-house and external models through the same gateway, which manages keys, budgets and limits. Swapping models leaves app code untouched.</li>
+      <li><strong>Security owners:</strong> Code agents run stays inside sandboxes, and tool calls happen only after identity and permissions are checked. What happened is left in traces.</li>
+      <li><strong>Cost owners:</strong> Cache-preserving routing and event-driven scaling handle more requests on the same GPUs.</li>
+    </ul>
+
+    <h2>The big picture: four layers of agents, gateways, models and training</h2>
+    <p>Grouping the article's slots from a CS view stacks them like this. The higher up, the closer to users and agents; the bottom is the entire Kubernetes chapter. The article separately marks places where the AI chapter uses a Kubernetes chapter slot as is as <strong>connectors</strong>, and places where it adds functionality to a Kubernetes chapter slot (currently one: GAIE in inference routing) as <strong>extension connectors</strong>.</p>
+    <figure class="figure">
+      <svg viewBox="0 0 700 400" role="img" aria-label="Layers of the AI chapter: agent layer, gateways and routing, model layer, training and MLOps, the Kubernetes chapter beneath, and observability vertically" font-family="Pretendard Variable, Pretendard, sans-serif">
+        <!-- 강조 #3182f6 / 보조 #90c2ff / 회색 #b0b8c1 / 박스 fill #fff stroke #e5e8eb / 글씨 #191f28 #4e5968 #8b95a1 -->
+        <g font-size="13">
+          <rect x="20" y="10" width="560" height="98" rx="8" fill="#fff" stroke="#d1d6db"/>
+          <text x="34" y="30" fill="#191f28" font-weight="700">Agent layer</text>
+          <g font-size="11" fill="#4e5968">
+            <rect x="34" y="40" width="128" height="26" rx="5" fill="#f2f4f6" stroke="#d1d6db"/><text x="98" y="57" text-anchor="middle">Protocols (MCP)</text>
+            <rect x="170" y="40" width="128" height="26" rx="5" fill="#f2f4f6" stroke="#d1d6db"/><text x="234" y="57" text-anchor="middle">Identity, authz</text>
+            <rect x="306" y="40" width="128" height="26" rx="5" fill="#f2f4f6" stroke="#d1d6db"/><text x="370" y="57" text-anchor="middle">MCP server ops</text>
+            <rect x="442" y="40" width="128" height="26" rx="5" fill="#f2f4f6" stroke="#d1d6db"/><text x="506" y="57" text-anchor="middle">Search, memory</text>
+            <rect x="34" y="72" width="536" height="26" rx="5" fill="#f2f4f6" stroke="#d1d6db"/><text x="302" y="89" text-anchor="middle">Agent execution (runtime, code execution, behavior limits, sandbox lifecycle)</text>
+          </g>
+          <rect x="20" y="116" width="560" height="64" rx="8" fill="#fff" stroke="#d1d6db"/>
+          <text x="34" y="136" fill="#191f28" font-weight="700">Gateways and routing</text>
+          <g font-size="11" fill="#4e5968">
+            <rect x="34" y="144" width="264" height="26" rx="5" fill="#f2f4f6" stroke="#d1d6db"/><text x="166" y="161" text-anchor="middle">AI agent gateway</text>
+            <rect x="306" y="144" width="264" height="26" rx="5" fill="#f2f4f6" stroke="#d1d6db"/><text x="438" y="161" text-anchor="middle">Inference routing (cache-aware)</text>
+          </g>
+          <rect x="20" y="188" width="560" height="64" rx="8" fill="#3182f6"/>
+          <text x="34" y="208" fill="#fff" font-weight="700">Model layer</text>
+          <g font-size="11" fill="#191f28">
+            <rect x="34" y="216" width="172" height="26" rx="5" fill="#fff"/><text x="120" y="233" text-anchor="middle">Inference serving</text>
+            <rect x="214" y="216" width="172" height="26" rx="5" fill="#fff"/><text x="300" y="233" text-anchor="middle">Inference engine</text>
+            <rect x="394" y="216" width="176" height="26" rx="5" fill="#fff"/><text x="482" y="233" text-anchor="middle">Model storage, loading</text>
+          </g>
+          <rect x="20" y="260" width="560" height="44" rx="8" fill="#fff" stroke="#d1d6db"/>
+          <text x="34" y="280" fill="#191f28" font-weight="700">Training and MLOps</text><text x="34" y="296" fill="#8b95a1" font-size="11">distributed training, pipelines, experiment tracking</text>
+          <rect x="20" y="314" width="560" height="74" rx="8" fill="#f2f4f6" stroke="#d1d6db"/>
+          <text x="34" y="336" fill="#191f28" font-weight="700">Kubernetes chapter (connectors)</text>
+          <text x="34" y="356" fill="#4e5968" font-size="11">accelerator management, job queue (Kueue), autoscaling (KEDA), sandbox runtimes (gVisor, Kata),</text>
+          <text x="34" y="374" fill="#4e5968" font-size="11">Gateway API (Istio, Cilium), registry (Harbor), auth (Keycloak), log store (OpenSearch)</text>
+          <rect x="592" y="10" width="90" height="378" rx="8" fill="#90c2ff"/>
+          <text x="637" y="190" fill="#191f28" font-weight="700" text-anchor="middle">Observe</text>
+          <text x="637" y="210" fill="#191f28" font-size="11" text-anchor="middle">LLM traces</text>
+          <text x="637" y="226" fill="#191f28" font-size="11" text-anchor="middle">metrics, GPU</text>
+        </g>
+      </svg>
+      <figcaption>The article's slots regrouped for this post. Requests flow top to bottom: agent → gateway → routing → serving → engine.</figcaption>
+    </figure>
+
+    <h3>What changed from the 2026 edition</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Change</th><th>Target</th><th>Reason (per the article)</th></tr></thead>
+      <tbody>
+        <tr><td>New</td><td>The whole AI chapter</td><td>Redrawn as a layer above the Kubernetes chapter as inference and agents drew attention</td></tr>
+        <tr><td>Moved<br>split</td><td>Kubeflow → Kubeflow Trainer, Kubeflow Pipelines</td><td>Training and deployment connect directly to AI workloads, so it moved from the Kubernetes chapter. The last component code left the kubeflow/kubeflow repository in November 2025, leaving only a guide, so components are drawn separately</td></tr>
+        <tr><td>Excluded</td><td>Katib</td><td>Deprecated on November 1, 2026. Hyperparameter tuning passes to Kubeflow Trainer's OptimizationJob (alpha)</td></tr>
+        <tr><td>Excluded</td><td>kagent, K8sGPT, HolmesGPT</td><td>Operations agents (AIOps) and agent frameworks were left out of the platform picture</td></tr>
+        <tr><td>Excluded</td><td>Redis, Valkey, Qdrant, Chroma, Weaviate, Mem0</td><td>Redis offers a choice of licenses from 8 and its operator is commercial; the Valkey operator isn't production-ready. The rest are explained in a separate commentary</td></tr>
+        <tr><td>On hold</td><td>A2A, four AI gateway candidates, OpenSandbox</td><td>Even with 1.0 releases or many users, Kubernetes production cases, API stability and security track records are still lacking</td></tr>
+        <tr><td>Renamed</td><td>Envoy AI Gateway → Agent Router, Run:ai Model Streamer → Model Streamer</td><td>Stewardship and names changed (each in September 2026)</td></tr>
+        <tr><td>Kept</td><td>vLLM</td><td>The 2026 edition's judgment that it is "close to the LLM serving standard" still holds a year later</td></tr>
+      </tbody>
+    </table></div>
+    <p>The article's selection criteria are surface metrics like stars, compliance with the Kubernetes AI conformance program, availability on managed Kubernetes (GKE, EKS, AKS, OpenShift), community contribution trends, license, and maturity (whether 1.0, API version, history of breaking compatibility). The "Relation in slot / change" column in the tables below notes the grounds for these judgments. We go top to bottom, in the order requests flow.</p>
+
+    <h2>Agent protocols: the USB between models and tools</h2>
+    <p>Integrating the tools agents use (files, databases, internal APIs) separately per model and per framework explodes the combinations. So tools sit behind a standard <strong>RPC protocol</strong>, and agents only know that protocol. There's also a push to standardize handing work from agent to agent the same way.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Technology</th><th>Problem it solves</th><th>CS foundation</th><th>Relation in slot / change</th></tr></thead>
+      <tbody>
+        <tr><td>MCP</td><td>Agents call tools, resources and prompts in one uniform way</td><td>JSON-RPC-based client-server protocol</td><td>The de facto standard. 7 of 10 SDKs are 1.0 or above; over 300 million npm installs a month (including CI). GKE remote MCP servers, EKS MCP Server (preview), OpenShift 5.0 MCP server. The 2026-07-28 spec removed sessions and the initialize step, so sticky sessions are no longer needed, but parts became incompatible with the previous spec. Roots, Sampling, Logging and HTTP+SSE are deprecated (kept at least 12 months). Next spec targeted for March 2027, then every March and September. License moving from MIT to Apache 2.0</td></tr>
+        <tr><td>A2A</td><td>An agent hands work to another agent</td><td>Agent cards (advertising capabilities), task-level delegation protocol</td><td>[Promising, on hold] If MCP is between agents and tools, A2A is between agents (complement). 1.0.0 in March 2026. Google Cloud Agent Registry (auto-registration via GKE labels), AWS Agent Registry. 0.3 and 1.0 coexist and no Kubernetes production case was found, so selection is on hold</td></tr>
+      </tbody>
+    </table></div>
+    <p>The principle is the same as tool calling in <a href="../llm-agent-loop/">LLM Agents part 1</a>. The model only picks "this tool with these arguments", and the MCP client sends the actual call to the MCP server. MCP standardizes that tool list and call format.</p>
+
+    <h2>Agent identity and MCP authorization: who is making this call</h2>
+    <p>When an agent calls an MCP server, two things must be checked: <strong>which workload</strong> is calling (workload identity), and <strong>with which user's permissions</strong> (delegated authorization). The key is that instead of planting passwords in pods, the platform automatically issues short-lived identity documents.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Technology</th><th>Problem it solves</th><th>CS foundation</th><th>Relation in slot / change</th></tr></thead>
+      <tbody>
+        <tr><td>SPIFFE</td><td>Gives workloads a standard, platform-independent identity (ID and credential formats)</td><td>Workload identity spec; SVIDs in X.509 or JWT form</td><td>The spec. SPIRE is its implementation</td></tr>
+        <tr><td>SPIRE</td><td>Verifies a pod really is that workload, then issues and rotates SVIDs automatically</td><td>Node and workload attestation, short-lived certificates</td><td>1.0 in 2021. OpenShift zero trust workload identity manager GA in January 2026. No production case for agents found yet</td></tr>
+        <tr><td>GKE Agent Identity</td><td>Gives GKE agents SPIFFE-format IDs</td><td>Managed workload identity</td><td>Preview. Anthropic also documents integration with SPIFFE implementations that issue JWT-SVIDs (per the article)</td></tr>
+        <tr><td>Keycloak</td><td>An authorization server issuing and validating tokens in front of MCP servers</td><td>OAuth 2.1 authorization server</td><td>Kubernetes chapter connector. MCP authorization server features since 26.4. Support confirmed in the conformance table only for the 2025-03-26 spec; later specs are experimental or preview</td></tr>
+        <tr><td>OAuth 2.1</td><td>Hands part of a user's permissions to an agent as a token</td><td>Delegated authorization protocol</td><td>The basis of MCP authorization. Authorization is optional in MCP</td></tr>
+      </tbody>
+    </table></div>
+    <p>SPIFFE/SPIRE handles "who is this pod" and Keycloak with OAuth handles "what may it do on this user's behalf", complementing each other. It's the same direction as the Kubernetes chapter's Pod Certificates for pod-to-pod mTLS.</p>
+
+    <h2>Running MCP servers: tool servers are workloads too</h2>
+    <p>An MCP server is ultimately a program that reaches internal APIs and files, so launching them casually scatters broadly privileged processes everywhere. So MCP servers run as <strong>isolated containers</strong>, declared and managed as Kubernetes resources. The Kubernetes chapter's operator pattern applies directly.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Technology</th><th>Problem it solves</th><th>CS foundation</th><th>Relation in slot / change</th></tr></thead>
+      <tbody>
+        <tr><td>ToolHive</td><td>Runs MCP servers as isolated containers, bundles many servers behind one gateway (vMCP), and manages them with a registry</td><td>Operator and CRDs, isolated execution, aggregation through a gateway</td><td>[Promising] The representative of this slot. Featured on Red Hat's OpenShift blog; Stacklok offers a commercial edition. Pre-1.0 (v0.70.1) with 17 compatibility-breaking releases in 2026 alone, hence "promising"</td></tr>
+        <tr><td>kmcp<br>Dapr<br>MCP Lifecycle Operator</td><td>Manage MCP server lifecycles through a resource of the same name (MCPServer)</td><td>Operator and CRDs</td><td>Alternatives solving the same problem as ToolHive. MCP Lifecycle Operator is a kubernetes-sigs project. The article mentions them for reference only</td></tr>
+        <tr><td>K8sGPT<br>HolmesGPT</td><td>Operations agents that diagnose and explain cluster problems</td><td>AIOps</td><td>Excluded from the picture and introduced as open source tools. HolmesGPT underlies the AKS Agentic CLI</td></tr>
+        <tr><td>kagent</td><td>An agent framework for Kubernetes</td><td>Agent execution framework</td><td>Excluded from the picture (see the separate commentary). Runs on Agent Substrate since 1.0</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>Search and memory: an agent's long-term memory</h2>
+    <p>For agents to answer from internal documents or remember past conversations, they need <strong>vector search</strong> (RAG in <a href="../llm-agent-rag-workflow/">LLM Agents part 2</a>). In CS terms it's an <strong>approximate nearest neighbor (ANN) index</strong> problem, finding close high-dimensional vectors, and this slot's choice is whether to do it as an extension of an existing database or a dedicated distributed system.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Technology</th><th>Problem it solves</th><th>CS foundation</th><th>Relation in slot / change</th></tr></thead>
+      <tbody>
+        <tr><td>pgvector</td><td>Vector storage and similarity search inside PostgreSQL</td><td>Database extension, ANN index</td><td>[Promising] The broadest user base, supported by managed PostgreSQL on AWS, Azure and GCP. Included in the CloudNativePG standard image. Attaching it as an image volume needs PostgreSQL 18, Kubernetes 1.35 and containerd 2.1 or later. Only one contributor in the last 90 days is a sustainability risk</td></tr>
+        <tr><td>Milvus</td><td>Stores and searches billions of vectors across nodes</td><td>Distributed vector database, write durability via WAL (write-ahead log)</td><td>[Promising] pgvector is simpler at small scale, Milvus at large scale (replacements). The only dedicated vector database with a free official operator. Used as the memory store in AWS AI on EKS. From 2.6 it handles the WAL with its own Woodpecker instead of Pulsar or Kafka, but still needs etcd and MinIO</td></tr>
+        <tr><td>OpenSearch</td><td>Uses the log store for vector search too</td><td>Inverted index + vector search</td><td>Kubernetes chapter connector. If you already run it, you can start without a new system</td></tr>
+        <tr><td>CloudNativePG</td><td>Runs PostgreSQL on Kubernetes</td><td>Operator</td><td>The container for pgvector</td></tr>
+        <tr><td>Redis<br>Valkey</td><td>Caching and fast key-value storage</td><td>In-memory store</td><td>Excluded from the slot, but installed as dependencies of LiteLLM and Langfuse. From Redis 8 you choose among RSALv2, SSPLv1 and AGPLv3, and the operator is commercial; the Valkey operator isn't production-ready</td></tr>
+        <tr><td>Qdrant<br>Chroma<br>Weaviate<br>Mem0</td><td>Vector databases, an agent memory layer</td><td>ANN indexes, memory abstraction</td><td>Excluded from the picture (separate commentary). Mentions cases since 2025 where Mem0-family community editions were discontinued</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>Agent execution: five layers for untrusted code</h2>
+    <p>The article splits this slot into five layers. From the top: a <strong>high-density runtime</strong> that packs agents densely, a <strong>code execution sandbox</strong> that runs code for them, <strong>behavior limits</strong> that block files, network and commands, <strong>lifecycle management</strong> that creates and cleans up sandboxes, and at the bottom the kernel-level isolation of <strong>sandbox runtimes</strong> (Kubernetes chapter). Stacking isolation in several layers instead of relying on one is the security principle of <strong>defense in depth</strong>.</p>
+    <figure class="figure">
+      <svg viewBox="0 0 700 250" role="img" aria-label="Two paths for agent execution: through Agent Sandbox using the Kubernetes sandbox runtime, or Agent Substrate running gVisor or Kata directly inside worker pods" font-family="Pretendard Variable, Pretendard, sans-serif">
+        <!-- 강조 #3182f6 / 보조 #90c2ff / 회색 #b0b8c1 / 박스 fill #fff stroke #e5e8eb / 글씨 #191f28 #4e5968 #8b95a1 -->
+        <defs><marker id="sb-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#b0b8c1"/></marker></defs>
+        <text x="20" y="20" fill="#191f28" font-size="13" font-weight="700">Path 1: one pod per agent</text>
+        <g font-size="12" text-anchor="middle">
+          <rect x="20" y="32" width="150" height="40" rx="8" fill="#fff" stroke="#d1d6db"/><text x="95" y="56" fill="#191f28">OpenShell (limits)</text>
+          <rect x="200" y="32" width="150" height="40" rx="8" fill="#3182f6"/><text x="275" y="56" fill="#fff" font-weight="700">Agent Sandbox</text>
+          <rect x="380" y="32" width="150" height="40" rx="8" fill="#fff" stroke="#d1d6db"/><text x="455" y="50" fill="#191f28">Isolated pod</text><text x="455" y="64" fill="#8b95a1" font-size="11">runtimeClassName</text>
+          <rect x="560" y="32" width="120" height="40" rx="8" fill="#f2f4f6" stroke="#d1d6db"/><text x="620" y="50" fill="#191f28">gVisor, Kata</text><text x="620" y="64" fill="#8b95a1" font-size="11">K8s chapter</text>
+        </g>
+        <text x="20" y="128" fill="#191f28" font-size="13" font-weight="700">Path 2: many agents in one worker pod</text>
+        <g font-size="12" text-anchor="middle">
+          <rect x="20" y="140" width="150" height="40" rx="8" fill="#fff" stroke="#d1d6db"/><text x="95" y="164" fill="#191f28">Agents (actors)</text>
+          <rect x="200" y="140" width="150" height="40" rx="8" fill="#90c2ff"/><text x="275" y="164" fill="#191f28" font-weight="700">Agent Substrate</text>
+          <rect x="380" y="140" width="300" height="40" rx="8" fill="#fff" stroke="#d1d6db"/><text x="530" y="158" fill="#191f28">runs runsc or Kata guests directly inside</text><text x="530" y="173" fill="#191f28">the worker pod (bypassing the K8s runtime)</text>
+        </g>
+        <g stroke="#b0b8c1" stroke-width="1.5" fill="none" marker-end="url(#sb-ar)">
+          <path d="M170 52 H198"/><path d="M350 52 H378"/><path d="M530 52 H558"/>
+          <path d="M170 160 H198"/><path d="M350 160 H378"/>
+        </g>
+        <text x="20" y="214" fill="#4e5968" font-size="12">Path 2 snapshots idle agents and rotates other agents onto the same worker,</text>
+        <text x="20" y="232" fill="#4e5968" font-size="12">the same idea as an OS swapping processes out of memory and back in.</text>
+      </svg>
+      <figcaption>Both use the same isolation runtimes (gVisor, Kata); they differ in whether they go through Kubernetes or call them directly inside a worker.</figcaption>
+    </figure>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Technology</th><th>Problem it solves</th><th>CS foundation</th><th>Relation in slot / change</th></tr></thead>
+      <tbody>
+        <tr><td>Agent Substrate</td><td>Packs many agents densely into few pods (high-density runtime)</td><td>Actor model, checkpoint and restore (idle actors are snapshotted), time-sharing scheduling</td><td>1.0.0 on November 5, 2026, GA on GKE Standard 1.37+ on November 9. kagent 1.0 runs on it. Runs runsc or Kata guests directly inside workers (Kata microVMs need /dev/kvm). Repository created May 2026, an estimated ~77% of commits from Google. Requires running an API server and PostgreSQL separately. A CNCF sandbox project</td></tr>
+        <tr><td>OpenSandbox</td><td>An API platform where agents can execute code</td><td>Remote execution API, isolated execution</td><td>[Promising, not selected] 131 contributors in the last 90 days, the most active in the slot. The E2B-compatible API is optional and a draft. No managed support or production cases found; CRDs are v1alpha1, and 1.1 and 1.2 broke compatibility back to back. An AAIF-hosted project</td></tr>
+        <tr><td>OpenShell</td><td>Restricts the files, network and commands an agent can touch, by policy</td><td>Least privilege, Linux Landlock (a process narrows its own access)</td><td>[Promising] Released by NVIDIA, CNCF sandbox in September 2026. Developer preview in OpenShift AI 3.5. v0.1.10, ~64% NVIDIA commits. Because it always enforces Landlock's baseline protection, two external measurements report it failing to start on the gVisor runtime. Uses Agent Sandbox's Sandbox API (complement)</td></tr>
+        <tr><td>Agent Sandbox</td><td>Gives each agent one isolated pod, assigning pre-warmed sandboxes and cleaning them up</td><td>Lifecycle managed through the Kubernetes API, warm pools (pre-prepared resources)</td><td>A Kubernetes SIG Apps project. 1.0.0 in August 2026. GKE Agent Sandbox GA, used by AWS AI on EKS, OpenShift tech preview. ~33% Google commits, the most distributed in the slot. API v1beta1; compatibility broke at v0.5.0 and v1.0.0. An alternative to Agent Substrate: "one agent per pod" versus "many agents per pod"</td></tr>
+        <tr><td>gVisor<br>Kata Containers</td><td>Kernel-level isolation</td><td>User-space kernel, lightweight VM</td><td>Kubernetes chapter connector. RuntimeClass names differ by managed service (GKE: gvisor, microvm / AKS: kata-vm-isolation / OpenShift: kata). AI conformance workload_sandboxing goes from recommended in 1.37 to mandatory in 1.38</td></tr>
+        <tr><td>E2B</td><td>A code execution sandbox SaaS</td><td>Remote execution API</td><td>Out of scope as a service outside Kubernetes. OpenSandbox proposes an E2B-compatible API</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>AI agent gateways: the gate for model calls</h2>
+    <p>A <strong>reverse proxy</strong> placed where apps and agents call many models (in-house and external) and MCP servers handles keys, budgets, token limits and safety checks in one place. It's the same spot as an API gateway on the web, but it counts limits in <strong>tokens</strong> rather than requests and inspects prompt content. The article introduces four candidates but <strong>selects none</strong>, because Kubernetes has no standard API for this slot yet and security track records and API stability fall short.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Technology</th><th>Problem it solves</th><th>CS foundation</th><th>Relation in slot / change</th></tr></thead>
+      <tbody>
+        <tr><td>agentgateway</td><td>LLM proxy (virtual keys, token limits, budgets), inference routing, MCP and A2A proxying in one</td><td>L7 proxy data plane written in Rust + Gateway API controller</td><td>[Not selected] 1.0 in March 2026. Passed all GAIE 1.6 conformance tests; DNB and iFLYTEK cases. But ~69% Solo.io commits, all CRDs v1alpha1, 7 security advisories in 2026 (5 MCP-related). kgateway's AI features moved here</td></tr>
+        <tr><td>Agent Router</td><td>Token limits, inference backends and MCP proxying on top of Envoy Gateway</td><td>Envoy-based L7 proxy</td><td>[Not selected] Originally Tetrate and Bloomberg's Envoy AI Gateway, renamed with new stewardship in September 2026 (the old name remains in the API group). 1.0 in June 2026 with a promise of v1beta1 CRD compatibility through 1.x; no single company holds a majority, and Bloomberg runs it in production. But 24 security advisories in 2026</td></tr>
+        <tr><td>LiteLLM</td><td>Unifies APIs from over 100 model providers into the OpenAI format, with virtual keys and budgets</td><td>Adapter pattern, API proxy</td><td>[Not selected] The most users, but no Kubernetes API, and SSO beyond 5 users, audit logs and RBAC need a commercial key. 30 security advisories in 2026 (5 critical), supply chain incidents in March and October. In October a malicious version was published to PyPI, and the latest tags on Docker Hub and GHCR pointed to a malicious image for about two and a half hours. The article recommends pinning versions</td></tr>
+        <tr><td>NeMo Guardrails</td><td>Applies safety rules to input, output, dialogue flow and tool calls</td><td>Rule-based filters, policy engine</td><td>[Not selected] From NVIDIA. If the other three are the "gate", this is the "checker" attached to it (complement). The GKE Inference Gateway docs describe using it alongside; offered in OpenShift AI. v0.25.0, 18 breaking changes in the past year</td></tr>
+        <tr><td>Apigee<br>API Management<br>MaaS</td><td>Managed AI gateways</td><td>Managed API gateways</td><td>Apigee on GKE, API Management on AKS, MaaS on OpenShift. The alternative in managed environments</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>Inference routing: sending requests to where the cache is</h2>
+    <p>As shown earlier, LLM requests are faster and cheaper when they go to <strong>the server that still holds the KV cache for the same prefix</strong>. Tools in this slot add "a pool of model servers" and "an extension point that chooses where to send each request" to the Kubernetes Gateway API, turning ordinary L7 routing into cache- and load-aware routing. The article draws this slot as an <strong>extension connector</strong> that adds functionality to the Kubernetes chapter's Gateway API implementations (Istio, Cilium).</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Technology</th><th>Problem it solves</th><th>CS foundation</th><th>Relation in slot / change</th></tr></thead>
+      <tbody>
+        <tr><td>GAIE<small>(Gateway API Inference Extension)</small></td><td>Adds a model server pool (InferencePool) and an extension point (EPP) that picks the pod for each request to Gateway API</td><td>A plugin point in L7 routing, standard conformance tests</td><td>Extension connector. InferencePool v1 in September 2025. GKE Inference Gateway GA (September 2025), AKS preview; SageMaker HyperPod and OpenShift AI also build on it. Among Kubernetes chapter implementations, Istio passed GAIE 1.5 and Cilium has it in beta in the 1.21 pre-release</td></tr>
+        <tr><td>llm-d Router</td><td>Picks a pod by pod load, KV and prefix cache, and priority</td><td>Cache-affinity routing, load-aware load balancing</td><td>The representative GAIE EPP implementation (GAIE is the spec, this is an implementation). 1.0.0 in October 2026, 196 contributors in the last 90 days, commits spread evenly across Google, IBM and Red Hat. Underlies GKE Inference Gateway; AKS Application Gateway for Containers uses it as the production EPP. Prefix cache hit rate 35% → 70% on Gemini traffic</td></tr>
+        <tr><td>vLLM Semantic Router</td><td>Chooses which model to send a request to based on its content (easy questions to small models)</td><td>Content-based classification, model routing</td><td>[Promising] If llm-d Router picks "which pod of the same model", this picks "which model". Can sit in front of GAIE and llm-d Router (complement). No managed support found, so it will be reconsidered in the 2028 edition</td></tr>
+        <tr><td>Istio<br>Cilium</td><td>Gateway API implementations</td><td>L7 proxy, eBPF</td><td>Kubernetes chapter connectors. Check GAIE support level per implementation</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>Training and MLOps: grabbing many GPUs at once</h2>
+    <p>Distributed training only progresses when GPUs on several nodes <strong>start together and communicate</strong>. If only some start, the GPUs idle waiting for the rest. So this slot's tools pair with the Kubernetes chapter's Kueue (gang scheduling) and declare a bundle of training work as one resource. On the MLOps side, the work is recording and reproducing experiment results (experiment tracking, model registry) and chaining steps (pipelines, DAG execution).</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Technology</th><th>Problem it solves</th><th>CS foundation</th><th>Relation in slot / change</th></tr></thead>
+      <tbody>
+        <tr><td>Kubeflow<small>(as a whole)</small></td><td>A bundle of ML platform components on Kubernetes</td><td>-</td><td>[Moved] From the Kubernetes chapter's MLOps slot to the AI chapter. Component code left the kubeflow/kubeflow repository in November 2025, leaving only a guide, so components (Trainer, Pipelines) are drawn separately. CNCF graduate in 2026</td></tr>
+        <tr><td>Kubeflow Trainer</td><td>Declares distributed training and fine-tuning jobs as a single TrainJob</td><td>Job templates (TrainingRuntime) → creating JobSets, tied to gang scheduling</td><td>GA from OpenShift AI 3.3, the default operator for AI conformance's robust_controller. But all CRDs are v1alpha1 and compatibility broke at every minor from 2.1 to 2.4 (OpenShift AI 3.5 ships 2.1.0; the latest is 2.4.0)</td></tr>
+        <tr><td>JobSet</td><td>Manages several Jobs as one group</td><td>Job groups</td><td>A separate SIG project, not in the picture because Trainer uses it internally</td></tr>
+        <tr><td>Katib</td><td>Automated hyperparameter search</td><td>Search algorithms, repeated experiments</td><td>[Excluded] Deprecated on November 1, 2026. Succeeded by Trainer's OptimizationJob (alpha, needs a feature gate)</td></tr>
+        <tr><td>KubeRay</td><td>Ray clusters, jobs and services as Kubernetes resources</td><td>Operator, Ray's distributed execution (tasks and actors)</td><td>If Trainer is "training jobs", KubeRay is general distributed execution (alternative or used together). Has kept ray.io/v1 since 1.0 in 2023, so its API is stable. GKE add-on, AKS managed extension (preview), OpenShift AI GA. 18 of the 41 conformance submissions cite KubeRay for robust_controller</td></tr>
+        <tr><td>Ray Train</td><td>A distributed training library on Ray</td><td>Distributed data-parallel training</td><td>Runs on KubeRay</td></tr>
+        <tr><td>Kubeflow Pipelines</td><td>Defines and runs data preparation, training and evaluation steps as workflows</td><td>DAG execution</td><td>Its internal engine is Argo Workflows. 1.0 in 2020, continuing on 2.x. "AI Pipelines" in OpenShift AI 3.5. v1 support to be removed in the Kubeflow 27.03 distribution</td></tr>
+        <tr><td>Argo Workflows</td><td>A DAG workflow engine on Kubernetes</td><td>DAG scheduling</td><td>Appears only as Kubeflow Pipelines' internal engine</td></tr>
+        <tr><td>MLflow</td><td>Experiment tracking, model registry, generative AI traces and evaluation</td><td>Metadata storage, reproducibility</td><td>[Promising] Supported by SageMaker AI, Azure ML, Databricks, and OpenShift AI 3.4 onward. Kubeflow KEP-897 (accepted May 2026) proposes it as the default experiment tracker. But the Kubeflow integration is experimental, and ~48% of commits in the last 90 days are from Databricks. Its generative AI tracing overlaps the observability slot, but it's placed here</td></tr>
+        <tr><td>Kueue</td><td>Job queues and gang scheduling</td><td>Admission control</td><td>Kubernetes chapter connector</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>Inference serving: the layer that turns a model into a service</h2>
+    <p>Launching one inference engine is different from running it as a service with <strong>multiple replicas, multiple nodes, autoscaling and version rollouts</strong>. Big models don't fit on one node and are split across several (tensor and pipeline parallelism), and those pods must move as a unit of one leader and several workers. This slot is the <strong>control plane</strong> wrapping the engine.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Technology</th><th>Problem it solves</th><th>CS foundation</th><th>Relation in slot / change</th></tr></thead>
+      <tbody>
+        <tr><td>KServe</td><td>Declares model serving with a single Kubernetes API (InferenceService; LLMInferenceService for generative models)</td><td>Declarative serving API, reconciliation loop</td><td>The basis of OpenShift AI model serving; Bloomberg, Netflix, NVIDIA, Tesla and others are listed as adopters. LLMInferenceService is built on llm-d internally (higher-level API over lower-level stack). KEDA integration since 0.15, KEDA configured directly for LLM serving in 0.21. But v0.21.0 (0.x), LLMInferenceService v1alpha2, ~84% Red Hat commits</td></tr>
+        <tr><td>llm-d</td><td>A distributed inference stack: router, P/D disaggregation, tiered KV cache, multi-node and autoscaling around the vLLM engine</td><td>Stage disaggregation (prefill and decode), tiered caches, cache-affinity routing</td><td>1.0.0 on October 20, 2026. GA on GKE Inference Gateway and OpenShift AI, AKS tech preview, Tesla in production. P/D disaggregation is still experimental per the vLLM docs. Autoscaling deprecated its own controller (llm-d-autoscaling) and switched to KEDA as the default</td></tr>
+        <tr><td>LeaderWorkerSet<small>(LWS)</small></td><td>Creates, restarts and scales one leader pod and several worker pods as a unit</td><td>Group lifecycle (the gang unit of multi-node inference)</td><td>Kubernetes SIG Apps. API v1 from the start, 1.0.0 in October 2026. Used internally by KServe multi-node and llm-d, also by NVIDIA NIM multi-node. Mostly installed alongside, so not shown in the picture</td></tr>
+        <tr><td>KEDA</td><td>Scales serving replicas by queue length or metrics</td><td>Event-driven control loop</td><td>Kubernetes chapter connector. Default in llm-d, used by KServe LLM serving, and the inference scaling of AKS and SageMaker HyperPod is KEDA too</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>Inference engines: the programs that make tokens on GPUs</h2>
+    <p>An inference engine keeps the model and KV cache in GPU memory and processes incoming requests with <strong>continuous batching</strong> (slotting a new request into a finished one's place immediately). It manages memory in pages to reduce waste, and requests with the same prefix share the cache. The principles are covered in detail in <a href="../llm-serving-runtime/">LLM Serving part 2</a>.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Technology</th><th>Problem it solves</th><th>CS foundation</th><th>Relation in slot / change</th></tr></thead>
+      <tbody>
+        <tr><td>vLLM</td><td>Serves LLMs on GPUs with high throughput</td><td>PagedAttention (virtual-memory-style KV cache management), continuous batching, prefix cache</td><td>[Kept] The 2026 edition's "close to the LLM serving standard" judgment holds. The only model server named in GKE Inference Quickstart, the first recommendation in the EKS docs, the only engine supported by AKS KAITO, an OpenShift AI serving runtime. Inference software for NVIDIA NIM, AMD, Intel, AWS Trainium and Google TPU also uses the vLLM engine. 1,296 contributors in the last 90 days. But it's 0.x, with frequent breaking changes and security advisories in minor versions released about every two weeks, so pinning versions is recommended</td></tr>
+        <tr><td>SGLang</td><td>Serves LLMs through an OpenAI-compatible API, strong at structured generation and cache reuse</td><td>Prefix cache sharing, continuous batching</td><td>[Promising] An alternative to vLLM. In LinkedIn's recommender, batch ranking of 50 items saw 69% lower latency. GKE tutorial, EKS guide, validated alongside vLLM by llm-d 1.0. But not supported by AKS KAITO or OpenShift AI; v0.5.x. vLLM remains the default engine</td></tr>
+        <tr><td>NVIDIA NIM<br>KAITO</td><td>Managed, packaged inference deployment</td><td>-</td><td>NIM uses the vLLM engine inside, and KAITO, AKS's model deployment tool, supports only vLLM. They appear as evidence that vLLM has become the de facto standard</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>Model storage and loading: getting hundreds of GiB onto GPUs fast</h2>
+    <p>Model weights are tens to hundreds of GiB. Every time serving pods scale out, the time to fetch them from storage and load them onto GPUs is the <strong>cold start</strong>. In CS terms there are three fixes: packaging models as <strong>standard artifacts</strong> like container images and distributing them through registries; <strong>streaming and parallel I/O</strong> that loads while downloading (overlapping download and load); and <strong>P2P distribution</strong> where nodes share a file among themselves when many fetch it at once (the same principle as BitTorrent).</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Technology</th><th>Problem it solves</th><th>CS foundation</th><th>Relation in slot / change</th></tr></thead>
+      <tbody>
+        <tr><td>ModelPack</td><td>A standard spec for packaging model weights as OCI artifacts</td><td>OCI artifacts, content-addressed storage</td><td>[Promising] Harbor recognizes model artifacts from 2.13 and preheats them from 2.14. Also supported by Dragonfly, KitOps, Docker Model Runner and CRI-O. But no official release, one merge (docs) in the spec repository in the last 90 days, and no public case of Harbor used as a model store. containerd can't mount generic OCI artifacts as image volumes</td></tr>
+        <tr><td>Harbor</td><td>Storing and distributing model artifacts</td><td>OCI registry</td><td>Kubernetes chapter connector</td></tr>
+        <tr><td>Model Streamer</td><td>Reads safetensors from S3, GCS or Azure Blob with many threads and loads them straight onto GPUs</td><td>Parallel I/O, pipelining download and load</td><td>[Renamed] From "Run:ai Model Streamer" in September 2026. Supported by vLLM and SGLang as the runai_streamer format, featured in GKE and EKS docs and an AKS blog. No production case found, ~95% of commits from NVIDIA and Run:ai. Unlike ModelPack, reads straight from object storage without a registry (an alternative path)</td></tr>
+        <tr><td>Dragonfly</td><td>Shares the storage load among nodes when many fetch the same model or image at once</td><td>P2P file distribution</td><td>[Promising] Fetches directly from Hugging Face (hf://) and ModelScope (modelscope://) and supports Harbor preheating. Used by Ant Group, Alibaba and Datadog. But in both repositories 70–80% of commits in the last 90 days come from one person, and it isn't found in managed Kubernetes docs. Complements ModelPack</td></tr>
+        <tr><td>KitOps<br>Docker Model Runner</td><td>Tools that handle models as OCI artifacts</td><td>OCI artifacts</td><td>Appear as tools supporting the ModelPack spec</td></tr>
+        <tr><td>safetensors</td><td>A file format for reading weights safely and fast</td><td>A memory-mappable tensor format</td><td>The format Model Streamer reads</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>LLM and agent observability: watching a probabilistic system</h2>
+    <p>LLM systems give different answers to the same input, and failures show up not as error codes but as "wrong answers". So on top of ordinary observability (metrics, logs), you need <strong>traces recording prompts, tool calls, tokens and cost step by step</strong>, plus <strong>evaluation</strong> that measures answer quality (<a href="../llm-agent-production/">LLM Agents part 3</a>). The article marks this whole slot as promising.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Technology</th><th>Problem it solves</th><th>CS foundation</th><th>Relation in slot / change</th></tr></thead>
+      <tbody>
+        <tr><td>OpenTelemetry</td><td>Sends LLM calls and agent steps as standard traces</td><td>OTLP, distributed tracing</td><td>Kubernetes chapter connector. Used by vLLM and llm-d</td></tr>
+        <tr><td>OpenTelemetry GenAI semantic conventions</td><td>A standard for attribute names recording LLM calls (gen_ai.*)</td><td>Schema standardization</td><td>Still at the Development stage with no stability date. OpenInference is used alongside, so the picture doesn't name a convention</td></tr>
+        <tr><td>OpenInference</td><td>Attribute conventions for LLM traces</td><td>Schema standardization</td><td>An alternative coexisting with the GenAI conventions</td></tr>
+        <tr><td>Prometheus</td><td>Inference service metrics (queues, latency, throughput)</td><td>Time-series database</td><td>Kubernetes chapter connector. Used by 24 of the 41 AI conformance submissions</td></tr>
+        <tr><td>DCGM Exporter</td><td>GPU utilization, memory, temperature</td><td>Hardware metric collection</td><td>Kubernetes chapter connector (installed by GPU Operator). Used by 23 of the 41 for accelerator metrics</td></tr>
+        <tr><td>Langfuse</td><td>LLM and agent traces, evaluation, prompt management</td><td>Trace storage and analysis (ClickHouse as its internal store)</td><td>[Promising] The most users among self-hosted LLM observability tools. Acquired by ClickHouse in January 2026, widening the scope of its enterprise license. v4 needs ClickHouse 25.12+ and doesn't support multiple shards; officially supported setups are ClickHouse Cloud, BYOC and the ClickHouse Kubernetes operator</td></tr>
+        <tr><td>Arize<br>Traceloop<br>Galileo<br>Helicone</td><td>LLM observability tools</td><td>-</td><td>Mentioned as LLM observability tools acquired in 2026. Evidence that this slot's market is consolidating fast</td></tr>
+        <tr><td>MLflow</td><td>Generative AI traces and evaluation</td><td>-</td><td>Has observability features but is placed in the training slot</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>What leads into the Kubernetes chapter</h2>
+    <p>The bottom slot of the AI chapter points to the entire Kubernetes chapter. Reading the two posts together shows that most of the slots newly added to the Kubernetes chapter in the 2027 edition exist to support this AI chapter.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Kubernetes chapter slot</th><th>Where the AI chapter uses it</th></tr></thead>
+      <tbody>
+        <tr><td>Accelerator management<small>(GPU Operator, DRA, DCGM Exporter)</small></td><td>Inference engines and training get GPUs; the observability slot reads GPU metrics</td></tr>
+        <tr><td>Job queue (Kueue)</td><td>Gang scheduling for distributed training (Trainer, KubeRay)</td></tr>
+        <tr><td>Event-driven autoscaling<small>(KEDA)</small></td><td>Replica counts for inference serving (llm-d, KServe)</td></tr>
+        <tr><td>Sandbox runtimes<small>(gVisor, Kata)</small></td><td>The bottom isolation layer of agent execution</td></tr>
+        <tr><td>Gateway API implementations<small>(Istio, Cilium)</small></td><td>The extension connector for inference routing (GAIE)</td></tr>
+        <tr><td>Authentication<small>(Keycloak)</small></td><td>MCP authorization server</td></tr>
+        <tr><td>Container registry<small>(Harbor)</small></td><td>Storing and preheating model artifacts (ModelPack)</td></tr>
+        <tr><td>Observability<small>(Prometheus, OpenTelemetry, OpenSearch)</small></td><td>Inference metrics, LLM traces, vector search</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2>Summary</h2>
+    <div class="summary"><ul>
+      <li>The AI chapter is a new layer drawn above the Kubernetes chapter to reflect the shift toward inference and agents over training, and the article itself calls it a "forecast" looking a year ahead.</li>
+      <li>On the inference side, the CS core is memory. Engines that manage the KV cache like pages (vLLM), routing that sends requests to where the cache is (GAIE, llm-d Router), and serving stacks that split stages and use tiered caches (llm-d) all solve this problem.</li>
+      <li>On the agent side, the CS core is isolation and identity. A protocol (MCP) standardizes connections, workload identity (SPIFFE/SPIRE) and delegated authorization (OAuth, Keycloak) prove "who does what", and layered sandboxes contain untrusted code.</li>
+      <li>Slots like the AI gateway, where standard APIs, security records and compatibility fall short despite many users, were left unselected. It's the same criterion as the Kubernetes chapter: sustainability and stability over popularity.</li>
+      <li>The Kubernetes chapter's new slots (accelerators, job queues, KEDA, sandboxes) mostly exist to support the AI chapter, and the two chapters should be read together as one platform.</li>
+    </ul></div>
+
+    <h3>References</h3>
+    <ul>
+      <li><a href="https://github.com/sysnet4admin/_Book_k8sInfra/tree/main/docs/k8s-stnd-arch/2027/ai">2027 AI Standard Architecture (GitHub; Hoon Jo, 심근우, 문성주, 이성민; in Korean)</a></li>
+      <li><a href="https://yozm.wishket.com/magazine/detail/4066/">Yozm IT: 2027 Kubernetes Standard Architecture (in Korean)</a></li>
+      <li><a href="https://modelcontextprotocol.io/">Model Context Protocol</a></li>
+      <li><a href="https://gateway-api-inference-extension.sigs.k8s.io/">Gateway API Inference Extension</a></li>
+      <li><a href="https://spiffe.io/">SPIFFE</a></li>
+    </ul>
+  </main>
+  <footer class="site-footer">naelog · dev</footer>
+  <script src="../../../assets/edit.js"></script>
+</body>
+</html>
